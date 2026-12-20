@@ -22,6 +22,9 @@ struct Cli {
     /// Path to config file
     #[arg(short = 'c', long, value_name = "config",required=true,)]
     config: Option<String>,
+    /// Log each message received over IMAP
+    #[arg(long, value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set)]
+    log_imap_mails: bool,
 }
 fn init_logging() {
     let mut log_builder = pretty_env_logger::formatted_builder();
@@ -62,7 +65,7 @@ fn main() {
             panic!();
         }
     };
-    let mut mailhub = hub::MailHub::from_config(&config);
+    let mut mailhub = hub::MailHub::from_config(&config, cli.log_imap_mails);
 
     #[cfg(target_os = "linux")]
     {

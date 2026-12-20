@@ -82,6 +82,8 @@ Additionally to that, idlemail sets some custom environment variables with infor
 
 ## Configuration
 Configuration of Idlemail is done using a json configuration file.
+
+Per-message IMAP receive logging can be controlled with the `--log-imap-mails` command-line option. It defaults to `true`; use `--log-imap-mails false` to disable those entries or `--log-imap-mails true` to enable them.
 For a complete example configuration file, have a look at `exampleconfig.json`.
 
 The overall structure of the configuration file is:
