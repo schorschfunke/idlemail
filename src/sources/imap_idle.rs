@@ -12,16 +12,14 @@ pub struct ImapIdleSource {
     name: String,
     log_target: String,
     config: ImapIdleSourceConfig,
-    log_imap_mails: bool,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl ImapIdleSource {
-    pub fn new(name: String, config: &ImapIdleSourceConfig, log_imap_mails: bool) -> Self {
+    pub fn new(name: String, config: &ImapIdleSourceConfig) -> Self {
         Self {
             log_target: format!("ImapIdle[{}]", name),
             name,
             config: config.clone(),
-            log_imap_mails,
             worker: None,
         }
     }
@@ -43,7 +41,6 @@ impl MailSource for ImapIdleSource {
         let name = self.name.clone();
         let log_target = self.log_target.clone();
         let config = self.config.clone();
-        let log_imap_mails = self.log_imap_mails;
 
         self.worker = Some(thread::spawn(move || {
             let mut con =
@@ -57,7 +54,7 @@ impl MailSource for ImapIdleSource {
                 match task::block_on(con.iter_unseen_by_name(&config.path)) {
                     Ok(unseen_messages) => unseen_messages.for_each(|unseen_message| {
                         if let Ok((message_id, unseen_message)) = unseen_message {
-                            if log_imap_mails {
+                            if config.logging {
                                 info!(
                                     target: &log_target,
                                     "Received IMAP message: source={}, mailbox={}, sequence_id={}, size={}",

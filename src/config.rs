@@ -82,6 +82,8 @@ pub struct ImapPollSourceConfig {
     pub port: u16,
     pub interval: u64,
     pub keep: bool,
+    #[serde(default = "default_logging")]
+    pub logging: bool,
     pub auth: AuthMethod,
 }
 
@@ -93,7 +95,13 @@ pub struct ImapIdleSourceConfig {
     pub path: String,
     pub renewinterval: u64,
     pub keep: bool,
+    #[serde(default = "default_logging")]
+    pub logging: bool,
     pub auth: AuthMethod,
+}
+
+fn default_logging() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -180,4 +188,34 @@ pub enum RetryAgentConfig {
     Memory(MemoryRetryAgentConfig),
     #[serde(rename = "filesystem")]
     Filesystem(FilesystemRetryAgentConfig),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourceConfig;
+
+    #[test]
+    fn imap_source_logging_can_be_configured_independently() {
+        let poll: SourceConfig = serde_json::from_str(
+            r#"{"type":"imap_poll","server":"imap.example.org","port":993,"interval":30,"keep":false,"logging":false,"auth":{"type":"none"}}"#,
+        )
+        .unwrap();
+        let idle: SourceConfig = serde_json::from_str(
+            r#"{"type":"imap_idle","server":"imap.example.org","port":993,"path":"INBOX","renewinterval":1700,"keep":true,"logging":true,"auth":{"type":"none"}}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(poll, SourceConfig::ImapPoll(config) if !config.logging));
+        assert!(matches!(idle, SourceConfig::ImapIdle(config) if config.logging));
+    }
+
+    #[test]
+    fn imap_logging_defaults_to_enabled() {
+        let poll: SourceConfig = serde_json::from_str(
+            r#"{"type":"imap_poll","server":"imap.example.org","port":993,"interval":30,"keep":false,"auth":{"type":"none"}}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(poll, SourceConfig::ImapPoll(config) if config.logging));
+    }
 }
