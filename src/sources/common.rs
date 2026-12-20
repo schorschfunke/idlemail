@@ -64,13 +64,14 @@ impl ImapConnection {
         }
     }
     fn client(&self) -> Result<ImapClient> {
+        let tcp = task::block_on(TcpStream::connect((self.server.as_str(), self.port)))
+            .context("Failed to connect to IMAP server.")?;
         let tls = TlsConnector::new();
-        let client = task::block_on(async_imap::connect(
-            (self.server.as_str(), self.port),
-            self.server.clone(),
-            tls,
-        ))
-        .context("Failed to connect to IMAP server.")?;
+        let tls_stream = task::block_on(tls.connect(self.server.as_str(), tcp))
+            .context("Failed to establish TLS for IMAP server.")?;
+        let mut client = async_imap::Client::new(tls_stream);
+        task::block_on(client.read_response())
+            .context("Failed to read the IMAP server greeting.")?;
         Ok(client)
     }
     async fn session(&self) -> Result<SessionHandle<'_>> {
