@@ -1,6 +1,6 @@
 use crate::config::AuthMethod;
 use anyhow::{anyhow, Context, Result};
-use async_imap::types::Seq;
+use async_imap::types::{NameAttribute, Seq};
 use async_std::{
     net::TcpStream,
     sync::{Mutex, MutexGuard},
@@ -207,6 +207,7 @@ impl ImapConnection {
     ) -> Result<vec::IntoIter<MailboxName>> {
         // get a (linearized) list of the folder structure
         let mut mailboxes = task::block_on(self.recursive_mailbox_list())?;
+        mailboxes.retain(|mailbox| !mailbox.attributes().contains(&NameAttribute::NoSelect));
         if let Some(filter) = path_filter {
             mailboxes.retain(|mailbox| {
                 // Match the given filter against the "/"-delimited absolute path

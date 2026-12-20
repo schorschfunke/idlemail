@@ -57,8 +57,8 @@ impl MailSource for ImapIdleSource {
                     Ok(mailboxes) => {
                         mailboxes.for_each(|mailbox| {
                             let mut unread_mails = Vec::new();
-                            task::block_on(con.iter_unseen(&mailbox)).unwrap().for_each(
-                                |unseen_message| {
+                            match task::block_on(con.iter_unseen(&mailbox)) {
+                                Ok(unseen_messages) => unseen_messages.for_each(|unseen_message| {
                                     if let Ok((message_id, unseen_message)) = unseen_message {
                                         unread_mails.push(message_id);
                                         debug!(
@@ -71,8 +71,16 @@ impl MailSource for ImapIdleSource {
                                             unseen_message,
                                         ));
                                     }
-                                },
-                            );
+                                }),
+                                Err(e) => {
+                                    warn!(
+                                        target: &log_target,
+                                        "Failed to scan mailbox {}:\n{}",
+                                        mailbox.path(),
+                                        e
+                                    );
+                                }
+                            }
                             if !config.keep && !unread_mails.is_empty() {
                                 if let Err(e) = task::block_on(con.delete_mails(&unread_mails)) {
                                     warn!(
