@@ -219,9 +219,14 @@ impl ImapConnection {
 
     pub async fn iter_unseen(&self, mailbox: &MailboxName) -> Result<UnseenMailIterator<'_>> {
         // select new mailbox and get a list of new/unseen messages
+        self.iter_unseen_by_name(mailbox.name()).await
+    }
+
+    pub async fn iter_unseen_by_name(&self, mailbox_name: &str) -> Result<UnseenMailIterator<'_>> {
+        // select new mailbox and get a list of new/unseen messages
         let unread_mails: Vec<_> = self
             .run(|sess| {
-                task::block_on(sess.select(mailbox.name()))?;
+                task::block_on(sess.select(mailbox_name))?;
                 task::block_on(sess.search("UNDELETED UNSEEN"))
             })
             .await?

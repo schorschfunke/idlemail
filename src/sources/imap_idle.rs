@@ -1,7 +1,4 @@
-use super::{
-    common::{ImapConnection, MailPath},
-    MailSource,
-};
+use super::{common::ImapConnection, MailSource};
 use crate::{
     config::ImapIdleSourceConfig,
     hub::{HubSourceChannel, Mail, MailAgent},
@@ -53,49 +50,34 @@ impl MailSource for ImapIdleSource {
             pin_mut!(stop_future);
 
             loop {
-                match con.iter_mailboxes_recursive(None) {
-                    Ok(mailboxes) => {
-                        mailboxes.for_each(|mailbox| {
-                            let mut unread_mails = Vec::new();
-                            match task::block_on(con.iter_unseen(&mailbox)) {
-                                Ok(unseen_messages) => unseen_messages.for_each(|unseen_message| {
-                                    if let Ok((message_id, unseen_message)) = unseen_message {
-                                        unread_mails.push(message_id);
-                                        debug!(
-                                            target: &log_target,
-                                            "Unread mail in {}",
-                                            mailbox.path()
-                                        );
-                                        channel.notify_new_mail(Mail::from_rfc822(
-                                            name.clone(),
-                                            unseen_message,
-                                        ));
-                                    }
-                                }),
-                                Err(e) => {
-                                    warn!(
-                                        target: &log_target,
-                                        "Failed to scan mailbox {}:\n{}",
-                                        mailbox.path(),
-                                        e
-                                    );
-                                }
-                            }
-                            if !config.keep && !unread_mails.is_empty() {
-                                if let Err(e) = task::block_on(con.delete_mails(&unread_mails)) {
-                                    warn!(
-                                        target: &log_target,
-                                        "Failed to deleted messages from mailbox\n{}", e
-                                    );
-                                }
-                            }
-                        });
-                    }
+                let mut unread_mails = Vec::new();
+                match task::block_on(con.iter_unseen_by_name(&config.path)) {
+                    Ok(unseen_messages) => unseen_messages.for_each(|unseen_message| {
+                        if let Ok((message_id, unseen_message)) = unseen_message {
+                            unread_mails.push(message_id);
+                            debug!(
+                                target: &log_target,
+                                "Unread mail in {}",
+                                config.path
+                            );
+                            channel
+                                .notify_new_mail(Mail::from_rfc822(name.clone(), unseen_message));
+                        }
+                    }),
                     Err(e) => {
-                        error!(
+                        warn!(
                             target: &log_target,
-                            "Failed to get recursive list of mailboxes to iterate\n{}",
-                            e.backtrace()
+                            "Failed to scan mailbox {}:\n{}",
+                            config.path,
+                            e
+                        );
+                    }
+                }
+                if !config.keep && !unread_mails.is_empty() {
+                    if let Err(e) = task::block_on(con.delete_mails(&unread_mails)) {
+                        warn!(
+                            target: &log_target,
+                            "Failed to deleted messages from mailbox\n{}", e
                         );
                     }
                 }
