@@ -28,6 +28,7 @@
 			"port": 993,
 			"interval": 30,
 			"keep": false,
+			"logging": true,
 			"auth": {
 				"type": "login",
 				"user": "trashmail1@example.org",
@@ -41,6 +42,7 @@
 			"path": "INBOX",
 			"renewinterval": 1700,
 			"keep": true,
+			"logging": true,
 			"auth": {
 				"type": "login",
 				"user": "trashmail2@example.org",
