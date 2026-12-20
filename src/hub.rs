@@ -255,6 +255,7 @@ pub trait MailAgent {
 pub struct MailHub {
     destination_agents: HashMap<String, Box<dyn MailDestination>>,
     source_agents: HashMap<String, Box<dyn MailSource>>,
+    source_logging: HashMap<String, bool>,
     retryagent: Option<Box<dyn MailRetryAgent>>,
     mappings: HashMap<String, Vec<String>>,
     hubchannel: HubChannel,
@@ -263,6 +264,7 @@ impl MailHub {
     pub fn from_config(config: &ConfigContainer) -> Self {
         let mut destination_agents = HashMap::new();
         let mut source_agents = HashMap::new();
+        let mut source_logging = HashMap::new();
         let hubchannel = HubChannel::new();
 
         // Create destinations
@@ -283,6 +285,13 @@ impl MailHub {
 
         // Create sources
         for (srcname, srccfg) in &config.sources {
+            let logging = match srccfg {
+                SourceConfig::Test(_) => true,
+                SourceConfig::ImapPoll(config) => config.logging,
+                SourceConfig::ImapIdle(config) => config.logging,
+            };
+            source_logging.insert(srcname.clone(), logging);
+
             let source_agent: Box<dyn MailSource> = match srccfg {
                 SourceConfig::Test(config) => Box::new(TestSource::new(srcname.clone(), config)),
                 SourceConfig::ImapPoll(config) => {
@@ -306,6 +315,7 @@ impl MailHub {
         Self {
             destination_agents,
             source_agents,
+            source_logging,
             retryagent,
             mappings: config.mappings.clone(),
             hubchannel,
@@ -321,10 +331,23 @@ impl MailHub {
                 return true;
             }
             HubMessage::NewMail { srcname, mail } => {
-                info!(target: "MailHub", "Mail from source {}", srcname);
+                let logging = *self
+                    .source_logging
+                    .get(&srcname)
+                    .expect("Mail received from an unconfigured source");
+                if logging {
+                    info!(target: "MailHub", "Mail from source {}", srcname);
+                }
                 if let Some(dstlist) = self.mappings.get(&srcname) {
                     for dstname in dstlist {
-                        info!(target: "MailHub", "Distributing Mail {} => {}", srcname, dstname);
+                        if logging {
+                            info!(
+                                target: "MailHub",
+                                "Distributing Mail {} => {}",
+                                srcname,
+                                dstname
+                            );
+                        }
                         self.hubchannel
                             .queue_mail_for_sending(dstname, mail.clone())
                             .expect("Failed to distribute mail");

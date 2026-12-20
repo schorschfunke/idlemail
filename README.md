@@ -83,7 +83,7 @@ Additionally to that, idlemail sets some custom environment variables with infor
 ## Configuration
 Configuration of Idlemail is done using a json configuration file.
 
-Per-message receive logging is configured independently for each IMAP source with the `logging` option. Set it to `true` to log received messages or `false` to disable those entries. If omitted, it defaults to `true`.
+Per-message receive and distribution logging is configured independently for each IMAP source with the `logging` option. Set it to `true` to log mail activity or `false` to disable those entries. Source lifecycle and error logs are unaffected. If omitted, it defaults to `true`.
 For a complete example configuration file, have a look at `exampleconfig.json`.
 
 The overall structure of the configuration file is:
