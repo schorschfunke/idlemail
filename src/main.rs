@@ -28,6 +28,7 @@ struct Cli {
 }
 fn init_logging() {
     let mut log_builder = pretty_env_logger::formatted_builder();
+    log_builder.filter_level(log::LevelFilter::Info);
 
     if let Ok(level) = std::env::var("RUST_LOG") {
         log_builder.parse_filters(&level);
