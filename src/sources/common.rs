@@ -73,8 +73,7 @@ impl ImapConnection {
         let root_store = RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        #[allow(deprecated)]
-        let provider = futures_rustls::rustls::crypto::ring::default_provider();
+        let provider = futures_rustls::rustls::crypto::aws_lc_rs::default_provider();
         let config = ClientConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .context("Failed to configure TLS protocol versions.")?
