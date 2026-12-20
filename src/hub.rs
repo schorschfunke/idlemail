@@ -260,7 +260,7 @@ pub struct MailHub {
     hubchannel: HubChannel,
 }
 impl MailHub {
-    pub fn from_config(config: &ConfigContainer) -> Self {
+    pub fn from_config(config: &ConfigContainer, log_imap_mails: bool) -> Self {
         let mut destination_agents = HashMap::new();
         let mut source_agents = HashMap::new();
         let hubchannel = HubChannel::new();
@@ -286,10 +286,10 @@ impl MailHub {
             let source_agent: Box<dyn MailSource> = match srccfg {
                 SourceConfig::Test(config) => Box::new(TestSource::new(srcname.clone(), config)),
                 SourceConfig::ImapPoll(config) => {
-                    Box::new(ImapPollSource::new(srcname.clone(), config))
+                    Box::new(ImapPollSource::new(srcname.clone(), config, log_imap_mails))
                 }
                 SourceConfig::ImapIdle(config) => {
-                    Box::new(ImapIdleSource::new(srcname.clone(), config))
+                    Box::new(ImapIdleSource::new(srcname.clone(), config, log_imap_mails))
                 }
             };
             source_agents.insert(srcname.clone(), source_agent);
