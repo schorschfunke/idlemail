@@ -1,18 +1,14 @@
 use crate::config::AuthMethod;
 use anyhow::{anyhow, Context, Result};
 use async_imap::types::Seq;
+use async_native_tls::{TlsConnector, TlsStream};
 use async_std::{
     net::TcpStream,
     sync::{Mutex, MutexGuard},
     task,
 };
 use futures::StreamExt;
-use futures_rustls::{
-    client::TlsStream,
-    rustls::{pki_types::ServerName, ClientConfig, RootCertStore},
-    TlsConnector,
-};
-use std::{collections::VecDeque, sync::Arc, vec};
+use std::{collections::VecDeque, vec};
 
 pub type ImapClient = async_imap::Client<TlsStream<TcpStream>>;
 pub type MailboxName = async_imap::types::Name;
@@ -70,20 +66,8 @@ impl ImapConnection {
     fn client(&self) -> Result<ImapClient> {
         let tcp = task::block_on(TcpStream::connect((self.server.as_str(), self.port)))
             .context("Failed to connect to IMAP server.")?;
-        let root_store = RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        #[allow(deprecated)]
-        let provider = futures_rustls::rustls::crypto::ring::default_provider();
-        let config = ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
-            .context("Failed to configure TLS protocol versions.")?
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        let tls = TlsConnector::from(Arc::new(config));
-        let server_name =
-            ServerName::try_from(self.server.clone()).context("Invalid IMAP server name.")?;
-        let tls_stream = task::block_on(tls.connect(server_name, tcp))
+        let tls = TlsConnector::new();
+        let tls_stream = task::block_on(tls.connect(self.server.as_str(), tcp))
             .context("Failed to establish TLS for IMAP server.")?;
         let mut client = async_imap::Client::new(tls_stream);
         task::block_on(client.read_response())
