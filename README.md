@@ -98,6 +98,12 @@ passed with `-s`/`--secrets`:
 The secrets file must not be readable by group or others (`chmod 600`), otherwise Idlemail refuses to start.
 Keep it out of version control and backups of the database. See `exampleconfig.secrets.json`.
 
+#### Encrypted passwords in the config
+Instead of `password_ref`, an `auth` entry can contain `"password_enc": "enc:v1:..."`, so the config file holds
+only ciphertext (AES-256-GCM, key derived from a master key with Argon2id and a per-password salt). The
+decryption key is the `master_key` value in the secrets file (or the `master_key` systemd credential). Use exactly
+one of `password_ref` and `password_enc` per `auth` entry. A wrong or missing `master_key` stops the start.
+
 #### systemd credentials
 Without `--secrets`, Idlemail reads systemd credentials from `$CREDENTIALS_DIRECTORY`: the credential `db_key`
 and one credential `password.<name>` per `password_ref`. Encrypt them (bound to the host's TPM2/key) with:

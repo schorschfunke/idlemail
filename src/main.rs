@@ -1,4 +1,5 @@
 mod config;
+mod crypto;
 mod destinations;
 mod hub;
 mod retryagents;

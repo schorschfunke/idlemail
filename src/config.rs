@@ -17,6 +17,9 @@ pub struct ConfigContainer {
 pub struct Secrets {
     #[serde(default)]
     pub db_key: Option<String>,
+    /// Master key for `password_enc` values in the config
+    #[serde(default)]
+    pub master_key: Option<String>,
     #[serde(default)]
     pub passwords: HashMap<String, String>,
 }
@@ -31,6 +34,7 @@ impl Secrets {
             .map_err(|e| format!("Failed to read credentials directory: {}", e))?;
         let mut secrets = Secrets {
             db_key: None,
+            master_key: None,
             passwords: HashMap::new(),
         };
         for entry in entries {
@@ -42,6 +46,8 @@ impl Secrets {
                 .to_string();
             if name == "db_key" {
                 secrets.db_key = Some(read(&path)?);
+            } else if name == "master_key" {
+                secrets.master_key = Some(read(&path)?);
             } else if let Some(pw) = name.strip_prefix("password.") {
                 secrets.passwords.insert(pw.to_string(), read(&path)?);
             }
@@ -75,14 +81,24 @@ impl Secrets {
 
 impl AuthMethod {
     fn resolve(&mut self, secrets: &Secrets) -> Result<(), String> {
-        if let AuthMethod::Plain { password_ref, password, .. }
-        | AuthMethod::Login { password_ref, password, .. } = self
+        if let AuthMethod::Plain { password_ref, password_enc, password, .. }
+        | AuthMethod::Login { password_ref, password_enc, password, .. } = self
         {
-            *password = secrets
-                .passwords
-                .get(password_ref.as_str())
-                .ok_or_else(|| format!("Unknown password reference: {}", password_ref))?
-                .clone();
+            *password = match (password_ref.as_deref(), password_enc.as_deref()) {
+                (Some(name), None) => secrets
+                    .passwords
+                    .get(name)
+                    .ok_or_else(|| format!("Unknown password reference: {}", name))?
+                    .clone(),
+                (None, Some(encrypted)) => {
+                    let master_key = secrets
+                        .master_key
+                        .as_deref()
+                        .ok_or("password_enc is used but no master_key is set in the secrets")?;
+                    crate::crypto::decrypt_password(master_key, encrypted)?
+                }
+                _ => return Err("Exactly one of password_ref and password_enc is required".into()),
+            };
         }
         Ok(())
     }
@@ -149,14 +165,17 @@ pub enum AuthMethod {
     Plain {
         user: String,
         /// Name of the entry in the secrets file's `passwords` map
-        password_ref: String,
+        password_ref: Option<String>,
+        /// Password encrypted with the secrets' `master_key` (`enc:v1:...`)
+        password_enc: Option<String>,
         #[serde(skip)]
         password: String,
     },
     #[serde(rename = "login")]
     Login {
         user: String,
-        password_ref: String,
+        password_ref: Option<String>,
+        password_enc: Option<String>,
         #[serde(skip)]
         password: String,
     },
@@ -371,6 +390,28 @@ mod tests {
             .resolve_secrets(secrets(r#"{"db_key":"k","passwords":{"pw":"secret"}}"#))
             .unwrap();
         assert_eq!(config.db_key.as_deref(), Some("k"));
+        match &config.sources["a"] {
+            SourceConfig::ImapPoll(c) => match &c.auth {
+                super::AuthMethod::Login { password, .. } => assert_eq!(password, "secret"),
+                _ => panic!("unexpected auth"),
+            },
+            _ => panic!("unexpected source"),
+        }
+    }
+
+    #[test]
+    fn encrypted_passwords_are_decrypted_with_the_master_key() {
+        let enc = crate::crypto::encrypt_password("master", "secret").unwrap();
+        let json = format!(
+            r#"{{"destinations":{{}},"sources":{{"a":{{"type":"imap_poll","server":"s","port":993,"interval":30,"keep":false,"auth":{{"type":"login","user":"u","password_enc":"{}"}}}}}},"retryagent":{{"delay":60,"path":"r.sqlite"}},"mappings":{{}}}}"#,
+            enc
+        );
+        let secrets = |json: &str| serde_json::from_str::<super::Secrets>(json).unwrap();
+        let mut config: ConfigContainer = serde_json::from_str(&json).unwrap();
+
+        assert!(config.resolve_secrets(secrets(r#"{}"#)).is_err());
+        assert!(config.resolve_secrets(secrets(r#"{"master_key":"wrong"}"#)).is_err());
+        config.resolve_secrets(secrets(r#"{"master_key":"master"}"#)).unwrap();
         match &config.sources["a"] {
             SourceConfig::ImapPoll(c) => match &c.auth {
                 super::AuthMethod::Login { password, .. } => assert_eq!(password, "secret"),
