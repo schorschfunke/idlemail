@@ -46,6 +46,7 @@ impl MailDestination for TestDestination {
                     channel.notify_failed_send(mail);
                 } else {
                     info!(target: &log_target, "Got Mail: Simulating success");
+                    channel.notify_successful_send(mail);
                 }
             }
             info!(target: &log_target, "Stopping");

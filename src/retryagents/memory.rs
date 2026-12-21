@@ -73,6 +73,10 @@ impl MailRetryAgent for MemoryRetryAgent {
                         suspended = true;
                         channel.confirm_suspension();
                     }
+                    Ok(_) => warn!(
+                        target: &log_target,
+                        "Received a SQLite-only message on the memory retry agent"
+                    ),
                 }
 
                 if !suspended {

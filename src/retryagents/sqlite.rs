@@ -2,7 +2,7 @@ use crate::{
     config::SQLiteRetryAgentConfig,
     hub::{Mail, MailAgent, RetryAgentMessage},
 };
-use log::{error, info, warn};
+use log::{error, info};
 use rusqlite::{Connection, params};
 use std::{
     sync::mpsc,
@@ -26,11 +26,31 @@ fn initialize_database(connection: &Connection) -> rusqlite::Result<()> {
             due_time INTEGER NOT NULL,
             dstname TEXT NOT NULL,
             mail_from_src TEXT NOT NULL,
-            mail_data BLOB NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS retry_mails_due_time
-            ON retry_mails (due_time, id);",
-    )
+            mail_data BLOB NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending'
+        );",
+    )?;
+    let has_status: bool = connection
+        .prepare("PRAGMA table_info(retry_mails)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|column| column == "status");
+    if !has_status {
+        connection.execute(
+            "ALTER TABLE retry_mails ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'",
+            [],
+        )?;
+    }
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS retry_mails_due_time
+            ON retry_mails (status, due_time, id);",
+    )?;
+    connection.execute(
+        "UPDATE retry_mails SET status = 'pending' WHERE status = 'sending'",
+        [],
+    )?;
+    Ok(())
 }
 
 fn store_mail(
@@ -47,11 +67,29 @@ fn store_mail(
     Ok(())
 }
 
-fn due_mails(connection: &Connection, now: i64) -> rusqlite::Result<Vec<DueRetryMail>> {
-    let mut statement = connection.prepare(
+fn queue_incoming_mail(
+    connection: &mut Connection,
+    dstnames: &[String],
+    mail: &Mail,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let transaction = connection.transaction()?;
+    for dstname in dstnames {
+        transaction.execute(
+            "INSERT INTO retry_mails (due_time, dstname, mail_from_src, mail_data, status)
+             VALUES (?1, ?2, ?3, ?4, 'pending')",
+            params![now, dstname, mail.from_src, mail.data],
+        )?;
+    }
+    transaction.commit()
+}
+
+fn due_mails(connection: &mut Connection, now: i64) -> rusqlite::Result<Vec<DueRetryMail>> {
+    let transaction = connection.transaction()?;
+    let mut statement = transaction.prepare(
         "SELECT id, dstname, mail_from_src, mail_data
          FROM retry_mails
-         WHERE due_time <= ?1
+         WHERE due_time <= ?1 AND status = 'pending'
          ORDER BY due_time, id",
     )?;
     let rows = statement.query_map([now], |row| {
@@ -62,7 +100,30 @@ fn due_mails(connection: &Connection, now: i64) -> rusqlite::Result<Vec<DueRetry
             mail_data: row.get(3)?,
         })
     })?;
-    rows.collect()
+    let mails = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for mail in &mails {
+        transaction.execute(
+            "UPDATE retry_mails SET status = 'sending' WHERE id = ?1",
+            [mail.id],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(mails)
+}
+
+fn reject_queue_messages(channel: &crate::hub::HubRetryAgentChannel, reason: &str) {
+    loop {
+        match channel.next_timeout(Duration::from_secs(1)) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Ok(RetryAgentMessage::QueueIncomingMail { persisted, .. }) => {
+                let _ = persisted.send(Err(reason.to_string()));
+            }
+            Ok(RetryAgentMessage::Suspend) => channel.confirm_suspension(),
+            Ok(_) => {}
+        }
+    }
 }
 
 pub struct SQLiteRetryAgent {
@@ -99,21 +160,25 @@ impl MailRetryAgent for SQLiteRetryAgent {
                 target: &log_target,
                 "Opening retry database: {}", config.path
             );
-            let connection = match Connection::open(&config.path) {
+            let mut connection = match Connection::open(&config.path) {
                 Ok(connection) => connection,
                 Err(e) => {
+                    let reason = format!("Failed to open retry database {}: {}", config.path, e);
                     error!(
                         target: &log_target,
-                        "Failed to open retry database {}: {}", config.path, e
+                        "{}", reason
                     );
+                    reject_queue_messages(&channel, &reason);
                     return;
                 }
             };
             if let Err(e) = initialize_database(&connection) {
+                let reason = format!("Failed to initialize retry database {}: {}", config.path, e);
                 error!(
                     target: &log_target,
-                    "Failed to initialize retry database {}: {}", config.path, e
+                    "{}", reason
                 );
+                reject_queue_messages(&channel, &reason);
                 return;
             }
 
@@ -122,6 +187,27 @@ impl MailRetryAgent for SQLiteRetryAgent {
                 match channel.next_timeout(Duration::from_secs(1)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(RetryAgentMessage::QueueIncomingMail {
+                        dstnames,
+                        mail,
+                        persisted,
+                    }) => {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .ok()
+                            .and_then(|duration| i64::try_from(duration.as_secs()).ok());
+                        let result = match now {
+                            Some(now) => {
+                                queue_incoming_mail(&mut connection, &dstnames, &mail, now)
+                                    .map_err(|e| format!("Failed to store mail: {}", e))
+                            }
+                            None => Err("Failed to read current system time".to_string()),
+                        };
+                        if let Err(e) = &result {
+                            error!(target: &log_target, "{}", e);
+                        }
+                        let _ = persisted.send(result);
+                    }
                     Ok(RetryAgentMessage::QueueMail { dstname, mail }) => {
                         let due_time = SystemTime::now()
                             .checked_add(Duration::from_secs(config.delay))
@@ -148,6 +234,40 @@ impl MailRetryAgent for SQLiteRetryAgent {
                             ),
                         }
                     }
+                    Ok(RetryAgentMessage::MailDelivered { id }) => {
+                        if let Err(e) =
+                            connection.execute("DELETE FROM retry_mails WHERE id = ?1", [id])
+                        {
+                            error!(target: &log_target, "Failed to remove delivered mail {}: {}", id, e);
+                        }
+                    }
+                    Ok(RetryAgentMessage::MailPermanentlyFailed { id }) => {
+                        if let Err(e) = connection.execute(
+                            "UPDATE retry_mails SET status = 'failed' WHERE id = ?1",
+                            [id],
+                        ) {
+                            error!(
+                                target: &log_target,
+                                "Failed to retain permanently failed mail {}: {}",
+                                id,
+                                e
+                            );
+                        }
+                    }
+                    Ok(RetryAgentMessage::RetryQueuedMail { id }) => {
+                        let due_time = SystemTime::now()
+                            .checked_add(Duration::from_secs(config.delay))
+                            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                            .and_then(|duration| i64::try_from(duration.as_secs()).ok());
+                        if let Some(due_time) = due_time
+                            && let Err(e) = connection.execute(
+                                "UPDATE retry_mails SET due_time = ?1, status = 'pending' WHERE id = ?2",
+                                params![due_time, id],
+                            )
+                        {
+                            error!(target: &log_target, "Failed to schedule retry for mail {}: {}", id, e);
+                        }
+                    }
                     Ok(RetryAgentMessage::Suspend) => {
                         info!(target: &log_target, "Suspending");
                         suspended = true;
@@ -164,7 +284,7 @@ impl MailRetryAgent for SQLiteRetryAgent {
                         error!(target: &log_target, "Failed to read current system time");
                         continue;
                     };
-                    let mails = match due_mails(&connection, now) {
+                    let mails = match due_mails(&mut connection, now) {
                         Ok(mails) => mails,
                         Err(e) => {
                             error!(
@@ -175,24 +295,15 @@ impl MailRetryAgent for SQLiteRetryAgent {
                         }
                     };
                     for retry_mail in mails {
-                        let mail =
+                        let mut mail =
                             Mail::from_rfc822(retry_mail.mail_from_src, retry_mail.mail_data);
+                        mail.queue_id = Some(retry_mail.id);
                         info!(
                             target: &log_target,
-                            "Mail {} due for retransmission. Queueing.",
+                            "Mail {} due for delivery. Queueing.",
                             mail.hash
                         );
                         channel.notify_retry_mail(retry_mail.dstname, mail);
-                        if let Err(e) = connection
-                            .execute("DELETE FROM retry_mails WHERE id = ?1", [retry_mail.id])
-                        {
-                            warn!(
-                                target: &log_target,
-                                "Failed to delete retry-mail {}: {}",
-                                retry_mail.id,
-                                e
-                            );
-                        }
                     }
                 }
             }
@@ -203,7 +314,7 @@ impl MailRetryAgent for SQLiteRetryAgent {
 
 #[cfg(test)]
 mod tests {
-    use super::{due_mails, initialize_database, store_mail};
+    use super::{due_mails, initialize_database, queue_incoming_mail, store_mail};
     use crate::hub::Mail;
     use rusqlite::Connection;
 
@@ -224,12 +335,96 @@ mod tests {
             .unwrap();
         }
 
-        let connection = Connection::open(path).unwrap();
+        let mut connection = Connection::open(path).unwrap();
         initialize_database(&connection).unwrap();
-        let stored = due_mails(&connection, 100).unwrap();
+        let stored = due_mails(&mut connection, 100).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].dstname, "destination");
         assert_eq!(stored[0].mail_from_src, "source");
         assert_eq!(stored[0].mail_data, b"message body");
+    }
+
+    #[test]
+    fn existing_retry_database_is_migrated_without_losing_queued_mail() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE retry_mails (
+                    id INTEGER PRIMARY KEY,
+                    due_time INTEGER NOT NULL,
+                    dstname TEXT NOT NULL,
+                    mail_from_src TEXT NOT NULL,
+                    mail_data BLOB NOT NULL
+                );
+                INSERT INTO retry_mails (due_time, dstname, mail_from_src, mail_data)
+                VALUES (100, 'destination', 'source', X'6D65737361676520626F6479');",
+            )
+            .unwrap();
+
+        initialize_database(&connection).unwrap();
+        let mut connection = connection;
+        let stored = due_mails(&mut connection, 100).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].mail_data, b"message body");
+    }
+
+    #[test]
+    fn incoming_mail_remains_queued_until_delivery_is_confirmed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("queue.sqlite");
+        let mail = Mail::from_rfc822("source".into(), b"message body".to_vec());
+        let dstnames = vec!["destination-a".into(), "destination-b".into()];
+
+        {
+            let mut connection = Connection::open(&path).unwrap();
+            initialize_database(&connection).unwrap();
+            queue_incoming_mail(&mut connection, &dstnames, &mail, 100).unwrap();
+
+            let due = due_mails(&mut connection, 100).unwrap();
+            assert_eq!(due.len(), 2);
+            assert!(due.iter().all(|mail| mail.mail_data == b"message body"));
+            assert!(due_mails(&mut connection, 100).unwrap().is_empty());
+        }
+
+        let mut connection = Connection::open(&path).unwrap();
+        initialize_database(&connection).unwrap();
+        let recovered = due_mails(&mut connection, 100).unwrap();
+        assert_eq!(recovered.len(), 2);
+
+        connection
+            .execute("DELETE FROM retry_mails WHERE id = ?1", [recovered[0].id])
+            .unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM retry_mails", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn permanent_failures_are_retained_without_being_retried() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        initialize_database(&connection).unwrap();
+        let mail = Mail::from_rfc822("source".into(), b"message body".to_vec());
+        queue_incoming_mail(&mut connection, &["destination".into()], &mail, 100).unwrap();
+        let queued = due_mails(&mut connection, 100).unwrap();
+
+        connection
+            .execute(
+                "UPDATE retry_mails SET status = 'failed' WHERE id = ?1",
+                [queued[0].id],
+            )
+            .unwrap();
+
+        assert!(due_mails(&mut connection, 100).unwrap().is_empty());
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM retry_mails", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
 }

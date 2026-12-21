@@ -3,7 +3,7 @@ use crate::{
     hub::{DestinationMessage, HubDestinationChannel, MailAgent},
 };
 use lettre::{
-    address::Envelope, transport::smtp::authentication as auth, Address, SmtpTransport, Transport,
+    Address, SmtpTransport, Transport, address::Envelope, transport::smtp::authentication as auth,
 };
 use log::{error, info, trace, warn};
 use std::thread;
@@ -87,10 +87,14 @@ impl MailDestination for SmtpDestination {
                 // Send raw mail using constructed envelope
                 let evenlope = Envelope::new(None, vec![recipient.clone()]).unwrap();
                 match mailer.send_raw(&evenlope, &mail.data) {
-                    Ok(_) => info!(target: &log_target, "Successfully sent mail"),
+                    Ok(_) => {
+                        info!(target: &log_target, "Successfully sent mail");
+                        channel.notify_successful_send(mail);
+                    }
                     Err(err) => {
                         if err.is_permanent() {
                             warn!(target: &log_target, "The destination server does not accept this email, will not try again:\n{}", err);
+                            channel.notify_permanent_failure(mail);
                         } else {
                             error!(target: &log_target, "Error while sending mail:\n{}", err);
                             channel.notify_failed_send(mail);

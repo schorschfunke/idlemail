@@ -117,11 +117,14 @@ The overall structure of the configuration file is:
 ```
 
 # RetryAgents
-Idlemail also employs the concept of RetryAgents.
-If a mail was downloaded from the source, it is gone. When the sending to some destination for such a mail fails, it is permanently lost.
+Idlemail also employs the concept of RetryAgents. Destinations report failed sends to the
+`MailHub`, which can queue the mail and destination for another attempt after a configured
+delay. The Memory and Filesystem agents only store mails after a send failure has been reported;
+they do not protect mail that Idlemail has fetched but not yet attempted to send.
 
-Destinations thus report back to the `MailHub` if sending of a mail failed. The `MailHub` will then queue the mail into the optionally employed RetryAgent.
-This RetryAgent remembers the mail, and to which destination it is supposed to go. After a configured amount of time, sending is re-attempted.
+The SQLite agent also persists every fetched mail before acknowledging it on the IMAP server,
+and retains it until delivery succeeds. Use it when mails must survive a process crash during
+forwarding.
 
 If a mail should have been distributed to multiple destinations, of which only one failed, only the delivery to this destination will be attempted.
 
@@ -144,10 +147,18 @@ If Idlemail is restarted, this RetryAgent will restore the previous queue from t
 - `path`: Path to a folder in the filesystem, where this RetryAgent will save mails to and restore them from when starting.
 
 ## SQLite
-This agent stores queued retry mails in a SQLite database and restores them after restart.
+This agent stores each received mail and its destination in a SQLite database before it is
+acknowledged on the IMAP server. The queued mail is retained across restarts and removed only
+after successful delivery. Failed temporary deliveries are retried after the configured delay.
+Permanent delivery failures remain in the database with a failed status and are not retried
+automatically.
+This provides at-least-once delivery: if a destination accepts a mail but the process crashes
+before recording that success, the mail may be delivered again.
+The database contains full mail contents in plaintext, so protect its filesystem permissions
+and backups accordingly.
 
 #### Configuration parameters
-- `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
+- `delay`: Amount of seconds to wait before retrying a failed delivery.
 - `path`: Path to the SQLite database file. The database and its retry-mail table are created automatically.
 
 ```json

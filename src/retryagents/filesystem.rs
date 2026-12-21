@@ -176,6 +176,10 @@ impl MailRetryAgent for FilesystemRetryAgent {
                         suspended = true;
                         channel.confirm_suspension();
                     }
+                    Ok(_) => warn!(
+                        target: &log_target,
+                        "Received a SQLite-only message on the filesystem retry agent"
+                    ),
                 }
 
                 if !suspended {
