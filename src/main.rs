@@ -18,8 +18,9 @@ struct Cli {
     /// Path to config file
     #[arg(short = 'c', long, value_name = "config",required=true,)]
     config: Option<String>,
-    /// Path to secrets file (passwords and database key, must have mode 0600)
-    #[arg(short = 's', long, value_name = "secrets", required = true)]
+    /// Path to secrets file (must have mode 0600). If omitted, systemd credentials
+    /// from $CREDENTIALS_DIRECTORY are used
+    #[arg(short = 's', long, value_name = "secrets")]
     secrets: Option<String>,
 }
 fn init_logging() {
@@ -44,9 +45,18 @@ fn main() {
     let config_file = cli.config.unwrap();
 
     info!(target: "Idlemail", "Parsing configuration file");
-    let secrets_file = cli.secrets.unwrap();
+    let secrets_file = cli.secrets;
     let config = match config::ConfigContainer::from_file(&config_file).and_then(|mut config| {
-        config.resolve_secrets(config::Secrets::from_file(&secrets_file)?)?;
+        let secrets = match &secrets_file {
+            Some(file) => config::Secrets::from_file(file)?,
+            None => {
+                let dir = std::env::var("CREDENTIALS_DIRECTORY").map_err(|_| {
+                    "No --secrets file given and CREDENTIALS_DIRECTORY is not set".to_string()
+                })?;
+                config::Secrets::from_credentials_dir(dir)?
+            }
+        };
+        config.resolve_secrets(secrets)?;
         Ok(config)
     }) {
         Ok(config) => config,

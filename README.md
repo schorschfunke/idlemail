@@ -98,6 +98,21 @@ passed with `-s`/`--secrets`:
 The secrets file must not be readable by group or others (`chmod 600`), otherwise Idlemail refuses to start.
 Keep it out of version control and backups of the database. See `exampleconfig.secrets.json`.
 
+#### systemd credentials
+Without `--secrets`, Idlemail reads systemd credentials from `$CREDENTIALS_DIRECTORY`: the credential `db_key`
+and one credential `password.<name>` per `password_ref`. Encrypt them (bound to the host's TPM2/key) with:
+```
+printf %s 'my password' | systemd-creds encrypt --name=password.trashmail1 - trashmail1.cred
+```
+and load them in the service unit:
+```
+[Service]
+ExecStart=/usr/bin/idlemail -c /etc/idlemail/config.json
+LoadCredentialEncrypted=password.trashmail1:/etc/idlemail/trashmail1.cred
+LoadCredentialEncrypted=db_key:/etc/idlemail/db_key.cred
+```
+Credential contents are used verbatim, so avoid a trailing newline (use `printf %s`, not `echo`).
+
 The overall structure of the configuration file is:
 ```
 {
