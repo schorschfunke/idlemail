@@ -201,7 +201,29 @@ pub enum RetryAgentConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{RetryAgentConfig, SourceConfig};
+    use super::{ConfigContainer, RetryAgentConfig, SourceConfig};
+    use std::io::Write;
+
+    #[test]
+    fn from_file_accepts_valid_json_config() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            file,
+            r#"{{"destinations":{{}},"sources":{{}},"retryagent":null,"mappings":{{}}}}"#
+        )
+        .unwrap();
+
+        assert!(ConfigContainer::from_file(file.path()).is_ok());
+    }
+
+    #[test]
+    fn from_file_rejects_invalid_json() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(file, r#"{{"destinations":"#).unwrap();
+
+        let err = ConfigContainer::from_file(file.path()).unwrap_err();
+        assert!(err.starts_with("Failed to parse config file:"));
+    }
 
     #[test]
     fn imap_source_logging_can_be_configured_independently() {

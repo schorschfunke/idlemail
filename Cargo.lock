@@ -891,7 +891,6 @@ dependencies = [
  "futures-rustls",
  "lettre",
  "log",
- "magic",
  "md5",
  "pretty_env_logger",
  "rusqlite",
@@ -1070,26 +1069,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 dependencies = [
  "value-bag",
-]
-
-[[package]]
-name = "magic"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e62384b6d418facf4c49135ce70d492e550acd5de6e425e380a5d21e8a3c3817"
-dependencies = [
- "bitflags 2.13.2",
- "magic-sys",
-]
-
-[[package]]
-name = "magic-sys"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a7813c89073ddea0d1979d29786cfb5bd5c8bfe19fdede15a9e6e27fe919b23"
-dependencies = [
- "pkg-config",
- "vcpkg",
 ]
 
 [[package]]
