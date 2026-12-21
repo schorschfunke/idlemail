@@ -1,6 +1,6 @@
 use super::{
-    common::{ImapConnection, MailPath},
     MailSource,
+    common::{ImapConnection, MailPath},
 };
 use crate::{
     config::ImapPollSourceConfig,
@@ -65,11 +65,17 @@ impl MailSource for ImapPollSource {
                                                 unseen_message.len()
                                             );
                                         }
-                                        unread_mails.push(message_id);
-                                        channel.notify_new_mail(Mail::from_rfc822(
+                                        match channel.notify_new_mail(Mail::from_rfc822(
                                             name.clone(),
                                             unseen_message,
-                                        ));
+                                        )) {
+                                            Ok(()) => unread_mails.push(message_id),
+                                            Err(e) => warn!(
+                                                target: &log_target,
+                                                "Failed to persist received mail; leaving it on the IMAP server: {}",
+                                                e
+                                            ),
+                                        }
                                     }
                                 }),
                                 Err(e) => {
@@ -81,14 +87,14 @@ impl MailSource for ImapPollSource {
                                     );
                                 }
                             }
-                            if !config.keep
-                                && !unread_mails.is_empty()
-                                && let Err(e) =
-                                    task::block_on(con.delete_mails(&unread_mails))
+                            if !unread_mails.is_empty()
+                                && let Err(e) = task::block_on(
+                                    con.acknowledge_mails(&unread_mails, !config.keep),
+                                )
                             {
                                 warn!(
                                     target: &log_target,
-                                    "Failed to deleted messages from mailbox\n{}", e
+                                    "Failed to acknowledge messages in mailbox\n{}", e
                                 );
                             }
                         });

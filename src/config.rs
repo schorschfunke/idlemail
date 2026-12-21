@@ -6,7 +6,7 @@ use std::{collections::HashMap, fs::File, io::BufReader, path::Path};
 pub struct ConfigContainer {
     pub destinations: HashMap<String, DestinationConfig>,
     pub sources: HashMap<String, SourceConfig>,
-    pub retryagent: Option<RetryAgentConfig>,
+    pub retryagent: SQLiteRetryAgentConfig,
     pub mappings: HashMap<String, Vec<String>>,
 }
 impl ConfigContainer {
@@ -37,11 +37,6 @@ impl ConfigContainer {
             if !self.mappings.contains_key(srcname) {
                 return Err(format!("Source: {} has no mapping", srcname));
             }
-        }
-        if let Some(RetryAgentConfig::Filesystem(config)) = &self.retryagent
-            && !Path::new(&config.path).exists()
-        {
-            return Err("FilesystemRetryAgent: Path does not exist".to_string());
         }
         Ok(())
     }
@@ -169,39 +164,14 @@ pub enum DestinationConfig {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct MemoryRetryAgentConfig {
-    pub delay: u64,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct FilesystemRetryAgentConfig {
-    pub delay: u64,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
 pub struct SQLiteRetryAgentConfig {
     pub delay: u64,
     pub path: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-#[serde(tag = "type")]
-pub enum RetryAgentConfig {
-    #[serde(rename = "memory")]
-    Memory(MemoryRetryAgentConfig),
-    #[serde(rename = "filesystem")]
-    Filesystem(FilesystemRetryAgentConfig),
-    #[serde(rename = "sqlite")]
-    SQLite(SQLiteRetryAgentConfig),
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ConfigContainer, RetryAgentConfig, SourceConfig};
+    use super::{ConfigContainer, SQLiteRetryAgentConfig, SourceConfig};
     use std::io::Write;
 
     #[test]
@@ -209,7 +179,7 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         write!(
             file,
-            r#"{{"destinations":{{}},"sources":{{}},"retryagent":null,"mappings":{{}}}}"#
+            r#"{{"destinations":{{}},"sources":{{}},"retryagent":{{"delay":60,"path":"retries.sqlite"}},"mappings":{{}}}}"#
         )
         .unwrap();
 
@@ -251,13 +221,32 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_retry_agent_config_is_supported() {
-        let config: RetryAgentConfig =
-            serde_json::from_str(r#"{"type":"sqlite","delay":60,"path":"retries.sqlite"}"#)
-                .unwrap();
+    fn sqlite_retry_agent_config_is_supported_without_a_type_selector() {
+        let config: SQLiteRetryAgentConfig =
+            serde_json::from_str(r#"{"delay":60,"path":"retries.sqlite"}"#).unwrap();
+        assert_eq!(config.delay, 60);
+        assert_eq!(config.path, "retries.sqlite");
+    }
 
+    #[test]
+    fn retry_agent_type_selector_is_rejected() {
         assert!(
-            matches!(config, RetryAgentConfig::SQLite(config) if config.delay == 60 && config.path == "retries.sqlite")
+            serde_json::from_str::<SQLiteRetryAgentConfig>(
+                r#"{"type":"sqlite","delay":60,"path":"retries.sqlite"}"#
+            )
+            .is_err()
         );
+    }
+
+    #[test]
+    fn retry_agent_configuration_is_required() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            file,
+            r#"{{"destinations":{{}},"sources":{{}},"mappings":{{}}}}"#
+        )
+        .unwrap();
+
+        assert!(ConfigContainer::from_file(file.path()).is_err());
     }
 }

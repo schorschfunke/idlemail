@@ -1,5 +1,5 @@
 use crate::config::AuthMethod;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use async_imap::types::{NameAttribute, Seq};
 use async_std::{
     net::TcpStream,
@@ -8,9 +8,9 @@ use async_std::{
 };
 use futures::StreamExt;
 use futures_rustls::{
-    client::TlsStream,
-    rustls::{pki_types::ServerName, ClientConfig, RootCertStore},
     TlsConnector,
+    client::TlsStream,
+    rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
 use std::{collections::VecDeque, sync::Arc, vec};
 
@@ -155,7 +155,7 @@ impl ImapConnection {
     async fn fetch_mail(&self, message_id: String) -> Result<async_imap::types::Fetch> {
         let mut session_borrow = self.session().await?;
         let session_borrow = session_borrow.get();
-        let mut message_stream = session_borrow.fetch(&message_id, "RFC822").await?;
+        let mut message_stream = session_borrow.fetch(&message_id, "BODY.PEEK[]").await?;
         if let Some(message) = message_stream.next().await {
             Ok(message?)
         } else {
@@ -163,7 +163,10 @@ impl ImapConnection {
         }
     }
 
-    pub async fn delete_mails(&self, message_ids: &[Seq]) -> Result<()> {
+    pub async fn acknowledge_mails(&self, message_ids: &[Seq], delete: bool) -> Result<()> {
+        if message_ids.is_empty() {
+            return Ok(());
+        }
         let id_list: String = message_ids.iter().fold("".to_owned(), |a, b| {
             if a.is_empty() {
                 b.to_string()
@@ -172,32 +175,36 @@ impl ImapConnection {
             }
         });
 
-        // Add \Delete flags to messages
+        let flag = if delete {
+            "+FLAGS (\\Deleted)"
+        } else {
+            "+FLAGS (\\Seen)"
+        };
         let flag_result: Vec<ImapResult<_>> = self
             .session()
             .await?
             .get()
-            .store(id_list, "+FLAGS (\\Deleted)")
+            .store(id_list, flag)
             .await
-            .context("Failed to mark mails with Deleted flag")?
+            .context("Failed to acknowledge mails on the IMAP server")?
             .collect()
             .await;
         let flag_result: ImapResult<Vec<_>> = flag_result.into_iter().collect();
 
-        let expunge_result: Vec<ImapResult<_>> = self
-            .session()
-            .await?
-            .get()
-            .expunge()
-            .await
-            .context("Failed to delete messages marked for deletion")?
-            .collect()
-            .await;
-        let expunge_result: ImapResult<Vec<_>> = expunge_result.into_iter().collect();
-
-        // try to expunge the messages that were correctly marked, before throwing
         flag_result?;
-        expunge_result?;
+        if delete {
+            let expunge_result: Vec<ImapResult<_>> = self
+                .session()
+                .await?
+                .get()
+                .expunge()
+                .await
+                .context("Failed to delete messages marked for deletion")?
+                .collect()
+                .await;
+            let expunge_result: ImapResult<Vec<_>> = expunge_result.into_iter().collect();
+            expunge_result?;
+        }
         Ok(())
     }
 

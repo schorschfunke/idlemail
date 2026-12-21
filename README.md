@@ -28,8 +28,6 @@ Split into sources, destinations, and the `MailHub`, which connects between them
     * [Smtp](#smtp)
     * [Exec](#exec)
 * [RetryAgents](#RetryAgents)
-    * [Memory](#memory)
-    * [Filesystem](#filesystem)
     * [SQLite](#sqlite)
 
 ---
@@ -109,50 +107,37 @@ The overall structure of the configuration file is:
             "<destination name>"
         ]
     },
-    "retryagent": { // optional
-        // Configure the RetryAgent, which will try to re-schedule mails
-        // that were not sent, e.g. due to a temporary Destination failure
+    "retryagent": {
+        "delay": 60,
+        "path": "/var/lib/idlemail/retries.sqlite"
     }
 }
 ```
 
 # RetryAgents
-Idlemail also employs the concept of RetryAgents.
-If a mail was downloaded from the source, it is gone. When the sending to some destination for such a mail fails, it is permanently lost.
-
-Destinations thus report back to the `MailHub` if sending of a mail failed. The `MailHub` will then queue the mail into the optionally employed RetryAgent.
-This RetryAgent remembers the mail, and to which destination it is supposed to go. After a configured amount of time, sending is re-attempted.
+The SQLite RetryAgent is always started. It persists each fetched mail before acknowledging it
+on the IMAP server and retains it until delivery succeeds. Temporary send failures are retried
+after the configured delay.
 
 If a mail should have been distributed to multiple destinations, of which only one failed, only the delivery to this destination will be attempted.
 
-Currently implemented RetryAgents are:
-
-## Memory
-RetryAgent that only stores messages in RAM.
-If Idlemail is shut down while this RetryAgent has mails in queue, the mails will most definitely be lost.
-
-#### Configuration parameters
-- `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
-
-## Filesystem
-RetryAgent that is an extension of the Memory agent.
-This agent stores mail in RAM, but also stores them in a designated (configured) folder in the filesystem.
-If Idlemail is restarted, this RetryAgent will restore the previous queue from the filesystm folder.
-
-#### Configuration parameters
-- `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
-- `path`: Path to a folder in the filesystem, where this RetryAgent will save mails to and restore them from when starting.
-
 ## SQLite
-This agent stores queued retry mails in a SQLite database and restores them after restart.
+This agent stores each received mail and its destination in a SQLite database before it is
+acknowledged on the IMAP server. The queued mail is retained across restarts and removed only
+after successful delivery. Failed temporary deliveries are retried after the configured delay.
+Permanent delivery failures remain in the database with a failed status and are not retried
+automatically.
+This provides at-least-once delivery: if a destination accepts a mail but the process crashes
+before recording that success, the mail may be delivered again.
+The database contains full mail contents in plaintext, so protect its filesystem permissions
+and backups accordingly.
 
 #### Configuration parameters
-- `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
+- `delay`: Amount of seconds to wait before retrying a failed delivery.
 - `path`: Path to the SQLite database file. The database and its retry-mail table are created automatically.
 
 ```json
 {
-    "type": "sqlite",
     "delay": 60,
     "path": "/var/lib/idlemail/retries.sqlite"
 }

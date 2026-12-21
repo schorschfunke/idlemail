@@ -1,4 +1,4 @@
-use super::{common::ImapConnection, MailSource};
+use super::{MailSource, common::ImapConnection};
 use crate::{
     config::ImapIdleSourceConfig,
     hub::{HubSourceChannel, Mail, MailAgent},
@@ -51,6 +51,7 @@ impl MailSource for ImapIdleSource {
 
             loop {
                 let mut unread_mails = Vec::new();
+                let mut retry_scan = false;
                 match task::block_on(con.iter_unseen_by_name(&config.path)) {
                     Ok(unseen_messages) => unseen_messages.for_each(|unseen_message| {
                         if let Ok((message_id, unseen_message)) = unseen_message {
@@ -64,9 +65,19 @@ impl MailSource for ImapIdleSource {
                                     unseen_message.len()
                                 );
                             }
-                            unread_mails.push(message_id);
-                            channel
-                                .notify_new_mail(Mail::from_rfc822(name.clone(), unseen_message));
+                            match channel
+                                .notify_new_mail(Mail::from_rfc822(name.clone(), unseen_message))
+                            {
+                                Ok(()) => unread_mails.push(message_id),
+                                Err(e) => {
+                                    warn!(
+                                        target: &log_target,
+                                        "Failed to persist received mail; leaving it on the IMAP server: {}",
+                                        e
+                                    );
+                                    retry_scan = true;
+                                }
+                            }
                         }
                     }),
                     Err(e) => {
@@ -78,14 +89,19 @@ impl MailSource for ImapIdleSource {
                         );
                     }
                 }
-                if !config.keep
-                    && !unread_mails.is_empty()
-                    && let Err(e) = task::block_on(con.delete_mails(&unread_mails))
+                if !unread_mails.is_empty()
+                    && let Err(e) =
+                        task::block_on(con.acknowledge_mails(&unread_mails, !config.keep))
                 {
                     warn!(
                         target: &log_target,
-                        "Failed to deleted messages from mailbox\n{}", e
+                        "Failed to acknowledge messages in mailbox\n{}", e
                     );
+                    retry_scan = true;
+                }
+                if retry_scan {
+                    thread::sleep(Duration::from_secs(5));
+                    continue;
                 }
 
                 loop {

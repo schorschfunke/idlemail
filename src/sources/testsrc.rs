@@ -5,8 +5,8 @@ use crate::{
     hub::{Mail, MailAgent},
 };
 use lettre::{
-    message::{header, Mailbox, MultiPart, SinglePart},
     Message,
+    message::{Mailbox, MultiPart, SinglePart, header},
 };
 
 use super::MailSource;
@@ -44,7 +44,7 @@ impl TestSource {
             .multipart(body)
             .unwrap();
 
-        channel.notify_new_mail(Mail::from_rfc822(name, testmail.formatted()));
+        let _ = channel.notify_new_mail(Mail::from_rfc822(name, testmail.formatted()));
     }
 }
 impl MailAgent for TestSource {

@@ -1,13 +1,9 @@
 use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::{
-    config::RetryAgentConfig,
     destinations::{
         MailDestination, exec::ExecDestination, smtp::SmtpDestination, testdst::TestDestination,
     },
-    retryagents::{
-        MailRetryAgent, filesystem::FilesystemRetryAgent, memory::MemoryRetryAgent,
-        sqlite::SQLiteRetryAgent,
-    },
+    retryagents::{MailRetryAgent, sqlite::SQLiteRetryAgent},
     sources::{
         MailSource, imap_idle::ImapIdleSource, imap_poll::ImapPollSource, testsrc::TestSource,
     },
@@ -27,6 +23,7 @@ pub struct Mail {
     pub from_src: String,
     pub data: Vec<u8>,
     pub hash: String,
+    pub queue_id: Option<i64>,
 }
 impl Mail {
     pub fn from_rfc822(srcname: String, body: Vec<u8>) -> Self {
@@ -36,6 +33,7 @@ impl Mail {
             from_src: srcname,
             data: body,
             hash: hasher.finish().to_string(),
+            queue_id: None,
         }
     }
 }
@@ -44,6 +42,7 @@ pub enum HubMessage {
     NewMail {
         srcname: String,
         mail: Mail,
+        persisted: mpsc::SyncSender<Result<(), String>>,
     },
     RetryMail {
         dstname: String,
@@ -51,6 +50,12 @@ pub enum HubMessage {
     },
     SendingMailFailed {
         dstname: String,
+        mail: Mail,
+    },
+    SendingMailSucceeded {
+        mail: Mail,
+    },
+    SendingMailPermanentlyFailed {
         mail: Mail,
     },
     Shutdown,
@@ -101,7 +106,38 @@ impl HubChannel {
             .send(RetryAgentMessage::QueueMail { dstname, mail })
             .is_err()
         {
-            warn!(target: "HubChannel", "Failed to queue mail for retransmission. Either no RetryAgent configured, or a bug.");
+            warn!(target: "HubChannel", "Failed to queue mail for retransmission; SQLite RetryAgent unavailable.");
+        }
+    }
+
+    fn queue_new_mail(&self, dstnames: Vec<String>, mail: Mail) -> Result<(), String> {
+        let (persisted, receiver) = mpsc::sync_channel(0);
+        self.retryagent_sender
+            .as_ref()
+            .ok_or_else(|| "Retry agent is not running".to_string())?
+            .send(RetryAgentMessage::QueueIncomingMail {
+                dstnames,
+                mail,
+                persisted,
+            })
+            .map_err(|e| format!("Failed to queue mail in SQLite: {}", e))?;
+        receiver
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|e| format!("Timed out waiting for SQLite queue: {}", e))?
+    }
+
+    fn update_queued_mail(&self, id: i64, outcome: QueuedMailOutcome) {
+        let message = match outcome {
+            QueuedMailOutcome::Delivered => RetryAgentMessage::MailDelivered { id },
+            QueuedMailOutcome::Retry => RetryAgentMessage::RetryQueuedMail { id },
+            QueuedMailOutcome::PermanentlyFailed => RetryAgentMessage::MailPermanentlyFailed { id },
+        };
+        if self
+            .retryagent_sender
+            .as_ref()
+            .is_none_or(|sender| sender.send(message).is_err())
+        {
+            warn!(target: "HubChannel", "Failed to update SQLite delivery queue for mail {}", id);
         }
     }
 
@@ -187,6 +223,18 @@ impl HubDestinationChannel {
             })
             .unwrap();
     }
+
+    pub fn notify_successful_send(&self, mail: Mail) {
+        self.sender
+            .send(HubMessage::SendingMailSucceeded { mail })
+            .unwrap();
+    }
+
+    pub fn notify_permanent_failure(&self, mail: Mail) {
+        self.sender
+            .send(HubMessage::SendingMailPermanentlyFailed { mail })
+            .unwrap();
+    }
 }
 
 pub enum SourceMessage {}
@@ -207,13 +255,18 @@ impl HubSourceChannel {
             Err(_) => Err(mpsc::RecvTimeoutError::Timeout),
         }
     }
-    pub fn notify_new_mail(&self, mail: Mail) {
+    pub fn notify_new_mail(&self, mail: Mail) -> Result<(), String> {
+        let (persisted, receiver) = mpsc::sync_channel(0);
         self.sender
             .send(HubMessage::NewMail {
                 srcname: self.name.clone(),
                 mail,
+                persisted,
             })
-            .unwrap();
+            .map_err(|e| format!("Failed to submit mail to hub: {}", e))?;
+        receiver
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|e| format!("Hub did not persist/accept mail: {}", e))?
     }
 }
 
@@ -222,6 +275,20 @@ pub enum RetryAgentMessage {
         dstname: String,
         mail: Mail,
     },
+    QueueIncomingMail {
+        dstnames: Vec<String>,
+        mail: Mail,
+        persisted: mpsc::SyncSender<Result<(), String>>,
+    },
+    MailDelivered {
+        id: i64,
+    },
+    RetryQueuedMail {
+        id: i64,
+    },
+    MailPermanentlyFailed {
+        id: i64,
+    },
     /// Sending this message to a running RetryAgent suspends its re-submission attempts.
     /// This means, that the RetryAgent will still receive and handle incomming messages
     /// to be re-submitted, but no actual resubmission will be sent to the hub.
@@ -229,6 +296,11 @@ pub enum RetryAgentMessage {
     /// messages for resubmission, but does not attempt actual resubmission so the destinations
     /// can shut down.
     Suspend,
+}
+enum QueuedMailOutcome {
+    Delivered,
+    Retry,
+    PermanentlyFailed,
 }
 pub struct HubRetryAgentChannel {
     sender: mpsc::Sender<HubMessage>,
@@ -259,7 +331,7 @@ pub struct MailHub {
     destination_agents: HashMap<String, Box<dyn MailDestination>>,
     source_agents: HashMap<String, Box<dyn MailSource>>,
     source_logging: HashMap<String, bool>,
-    retryagent: Option<Box<dyn MailRetryAgent>>,
+    retryagent: Box<dyn MailRetryAgent>,
     mappings: HashMap<String, Vec<String>>,
     hubchannel: HubChannel,
 }
@@ -307,14 +379,8 @@ impl MailHub {
             source_agents.insert(srcname.clone(), source_agent);
         }
 
-        let retryagent = config.retryagent.as_ref().map(|c| {
-            let retryagent: Box<dyn MailRetryAgent> = match c {
-                RetryAgentConfig::Memory(config) => Box::new(MemoryRetryAgent::new(config)),
-                RetryAgentConfig::Filesystem(config) => Box::new(FilesystemRetryAgent::new(config)),
-                RetryAgentConfig::SQLite(config) => Box::new(SQLiteRetryAgent::new(config)),
-            };
-            retryagent
-        });
+        let retryagent: Box<dyn MailRetryAgent> =
+            Box::new(SQLiteRetryAgent::new(&config.retryagent));
 
         Self {
             destination_agents,
@@ -334,7 +400,11 @@ impl MailHub {
             HubMessage::RetryAgentSuspended => {
                 return true;
             }
-            HubMessage::NewMail { srcname, mail } => {
+            HubMessage::NewMail {
+                srcname,
+                mail,
+                persisted,
+            } => {
                 let logging = *self
                     .source_logging
                     .get(&srcname)
@@ -342,31 +412,45 @@ impl MailHub {
                 if logging {
                     info!(target: "MailHub", "Mail from source {}", srcname);
                 }
-                if let Some(dstlist) = self.mappings.get(&srcname) {
-                    for dstname in dstlist {
-                        if logging {
-                            info!(
-                                target: "MailHub",
-                                "Distributing Mail {} => {}",
-                                srcname,
-                                dstname
-                            );
-                        }
-                        self.hubchannel
-                            .queue_mail_for_sending(dstname, mail.clone())
-                            .expect("Failed to distribute mail");
-                    }
-                }
+                let dstlist = self.mappings.get(&srcname).cloned().unwrap_or_default();
+                let result = self.hubchannel.queue_new_mail(dstlist, mail);
+                let _ = persisted.send(result);
             }
             HubMessage::SendingMailFailed { dstname, mail } => {
                 info!(target: "MailHub", "Queueing failed mail for retransmission");
-                self.hubchannel.queue_mail_for_retry(dstname, mail);
+                if let Some(id) = mail.queue_id {
+                    self.hubchannel
+                        .update_queued_mail(id, QueuedMailOutcome::Retry);
+                } else {
+                    self.hubchannel.queue_mail_for_retry(dstname, mail);
+                }
+            }
+            HubMessage::SendingMailSucceeded { mail } => {
+                if let Some(id) = mail.queue_id {
+                    self.hubchannel
+                        .update_queued_mail(id, QueuedMailOutcome::Delivered);
+                }
+            }
+            HubMessage::SendingMailPermanentlyFailed { mail } => {
+                if let Some(id) = mail.queue_id {
+                    self.hubchannel
+                        .update_queued_mail(id, QueuedMailOutcome::PermanentlyFailed);
+                }
             }
             HubMessage::RetryMail { dstname, mail } => {
                 info!(target: "MailHub", "Distributing Mail [retry] => {}", dstname);
-                self.hubchannel
-                    .queue_mail_for_sending(&dstname, mail)
-                    .expect("Failed to distribute mail");
+                if self
+                    .hubchannel
+                    .queue_mail_for_sending(&dstname, mail.clone())
+                    .is_err()
+                {
+                    if let Some(id) = mail.queue_id {
+                        self.hubchannel
+                            .update_queued_mail(id, QueuedMailOutcome::Retry);
+                    } else {
+                        panic!("Failed to distribute mail");
+                    }
+                }
             }
         }
         false
@@ -379,11 +463,9 @@ impl MailHub {
             let comm = self.hubchannel.get_destination_channel(dst_name.clone());
             dst.start(comm);
         }
-        if let Some(ref mut retryagent) = self.retryagent {
-            info!(target: "MailHub", "Starting retryagent");
-            let comm = self.hubchannel.get_retryagent_channel();
-            retryagent.start(comm);
-        }
+        info!(target: "MailHub", "Starting retryagent");
+        let comm = self.hubchannel.get_retryagent_channel();
+        self.retryagent.start(comm);
         for (src_name, src) in &mut self.source_agents {
             info!(target: "MailHub", "Starting source: {}", src_name);
             let comm = self.hubchannel.get_source_channel(src_name.clone());
@@ -440,10 +522,8 @@ impl MailHub {
 
         // Last, the retryagent is shutdown.
         self.hubchannel.shutdown_retryagent();
-        if let Some(retryagent) = &mut self.retryagent {
-            retryagent.join();
-            info!(target: "MailHub", "Retryagent stopped");
-        }
+        self.retryagent.join();
+        info!(target: "MailHub", "Retryagent stopped");
     }
 
     pub fn get_stop_sender(&self) -> HubStopSender {

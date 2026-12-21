@@ -1,8 +1,8 @@
 use crate::{
     config::ExecDestinationConfig,
-    hub::{DestinationMessage, HubDestinationChannel, MailAgent},
+    hub::{DestinationMessage, HubDestinationChannel, HubMessage, MailAgent},
 };
-use log::{debug, error, info, log_enabled, trace, Level as log_level};
+use log::{Level as log_level, debug, error, info, log_enabled, trace};
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},
@@ -60,7 +60,11 @@ impl MailDestination for ExecDestination {
 
                 match exec_config.spawn() {
                     Ok(ref mut child) => {
-                        match child.stdin.as_mut().map(|stdin| stdin.write(&mail.data)) {
+                        match child
+                            .stdin
+                            .as_mut()
+                            .map(|stdin| stdin.write_all(&mail.data))
+                        {
                             Some(Ok(_)) => {
                                 // we successfully opened stdin, and piped the mail to the child
                                 // wait for child to exit
@@ -92,6 +96,7 @@ impl MailDestination for ExecDestination {
                                                 "Child exited with: {}",
                                                 res.code().unwrap_or(0)
                                             );
+                                            channel.notify_successful_send(mail);
                                             continue;
                                         } else {
                                             error!(
@@ -139,8 +144,8 @@ mod tests {
     use super::*;
     use crate::hub::Mail;
     use lettre::{
-        message::{header, Mailbox, MultiPart, SinglePart},
         Message,
+        message::{Mailbox, MultiPart, SinglePart, header},
     };
     use std::{
         collections::HashMap,
@@ -246,7 +251,9 @@ mod tests {
             dst_send.send(DestinationMessage::Mail { mail }).unwrap();
         } // drop dst_send here, this signals the destination to exit
         execdst.join();
-        let res = ra_recv.try_recv();
-        res.is_err()
+        matches!(
+            ra_recv.try_recv(),
+            Ok(HubMessage::SendingMailSucceeded { .. })
+        )
     }
 }

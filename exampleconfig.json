@@ -55,8 +55,7 @@
 		"trashmail2@example.org": [ "destination@example.org" ]
 	},
 	"retryagent": {
-		"type": "filesystem",
 		"delay": 60,
-		"path": "/tmp/idlemail_retryagent"
+		"path": "/tmp/idlemail_retryagent.sqlite"
 	}
 }
