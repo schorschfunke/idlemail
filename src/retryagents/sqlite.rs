@@ -5,6 +5,7 @@ use crate::{
 use log::{error, info};
 use rusqlite::{Connection, params};
 use std::{
+    path::Path,
     sync::mpsc,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -160,7 +161,15 @@ impl MailRetryAgent for SQLiteRetryAgent {
                 target: &log_target,
                 "Opening retry database: {}", config.path
             );
-            let mut connection = match Connection::open(&config.path) {
+            let parent = Path::new(&config.path).parent();
+            let dir_result = match parent {
+                Some(dir) if !dir.as_os_str().is_empty() => std::fs::create_dir_all(dir),
+                _ => Ok(()),
+            };
+            let mut connection = match dir_result
+                .map_err(|e| e.to_string())
+                .and_then(|_| Connection::open(&config.path).map_err(|e| e.to_string()))
+            {
                 Ok(connection) => connection,
                 Err(e) => {
                     let reason = format!("Failed to open retry database {}: {}", config.path, e);

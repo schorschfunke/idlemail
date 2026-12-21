@@ -1,6 +1,6 @@
 use crate::{
     config::ExecDestinationConfig,
-    hub::{DestinationMessage, HubDestinationChannel, HubMessage, MailAgent},
+    hub::{DestinationMessage, HubDestinationChannel, MailAgent},
 };
 use log::{Level as log_level, debug, error, info, log_enabled, trace};
 use std::{
@@ -142,7 +142,7 @@ impl MailDestination for ExecDestination {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::Mail;
+    use crate::hub::{HubMessage, Mail};
     use lettre::{
         Message,
         message::{Mailbox, MultiPart, SinglePart, header},
