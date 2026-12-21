@@ -1,6 +1,5 @@
 use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::{
-    config::RetryAgentConfig,
     destinations::{
         MailDestination, exec::ExecDestination, smtp::SmtpDestination, testdst::TestDestination,
     },
@@ -107,7 +106,7 @@ impl HubChannel {
             .send(RetryAgentMessage::QueueMail { dstname, mail })
             .is_err()
         {
-            warn!(target: "HubChannel", "Failed to queue mail for retransmission. Either no RetryAgent configured, or a bug.");
+            warn!(target: "HubChannel", "Failed to queue mail for retransmission; SQLite RetryAgent unavailable.");
         }
     }
 
@@ -332,8 +331,7 @@ pub struct MailHub {
     destination_agents: HashMap<String, Box<dyn MailDestination>>,
     source_agents: HashMap<String, Box<dyn MailSource>>,
     source_logging: HashMap<String, bool>,
-    retryagent: Option<Box<dyn MailRetryAgent>>,
-    sqlite_retryagent: bool,
+    retryagent: Box<dyn MailRetryAgent>,
     mappings: HashMap<String, Vec<String>>,
     hubchannel: HubChannel,
 }
@@ -342,7 +340,6 @@ impl MailHub {
         let mut destination_agents = HashMap::new();
         let mut source_agents = HashMap::new();
         let mut source_logging = HashMap::new();
-        let sqlite_retryagent = matches!(&config.retryagent, Some(RetryAgentConfig::SQLite(_)));
         let hubchannel = HubChannel::new();
 
         // Create destinations
@@ -382,19 +379,14 @@ impl MailHub {
             source_agents.insert(srcname.clone(), source_agent);
         }
 
-        let retryagent = config.retryagent.as_ref().map(|c| {
-            let retryagent: Box<dyn MailRetryAgent> = match c {
-                RetryAgentConfig::SQLite(config) => Box::new(SQLiteRetryAgent::new(config)),
-            };
-            retryagent
-        });
+        let retryagent: Box<dyn MailRetryAgent> =
+            Box::new(SQLiteRetryAgent::new(&config.retryagent));
 
         Self {
             destination_agents,
             source_agents,
             source_logging,
             retryagent,
-            sqlite_retryagent,
             mappings: config.mappings.clone(),
             hubchannel,
         }
@@ -421,55 +413,26 @@ impl MailHub {
                     info!(target: "MailHub", "Mail from source {}", srcname);
                 }
                 let dstlist = self.mappings.get(&srcname).cloned().unwrap_or_default();
-                if self.sqlite_retryagent {
-                    let result = self.hubchannel.queue_new_mail(dstlist, mail);
-                    let _ = persisted.send(result);
-                } else {
-                    let mut result = Ok(());
-                    for dstname in dstlist {
-                        if logging {
-                            info!(
-                                target: "MailHub",
-                                "Distributing Mail {} => {}",
-                                srcname,
-                                dstname
-                            );
-                        }
-                        if self
-                            .hubchannel
-                            .queue_mail_for_sending(&dstname, mail.clone())
-                            .is_err()
-                        {
-                            result = Err(format!("Failed to distribute mail to {}", dstname));
-                            break;
-                        }
-                    }
-                    let _ = persisted.send(result);
-                }
+                let result = self.hubchannel.queue_new_mail(dstlist, mail);
+                let _ = persisted.send(result);
             }
             HubMessage::SendingMailFailed { dstname, mail } => {
                 info!(target: "MailHub", "Queueing failed mail for retransmission");
-                if self.sqlite_retryagent {
-                    if let Some(id) = mail.queue_id {
-                        self.hubchannel
-                            .update_queued_mail(id, QueuedMailOutcome::Retry);
-                    }
+                if let Some(id) = mail.queue_id {
+                    self.hubchannel
+                        .update_queued_mail(id, QueuedMailOutcome::Retry);
                 } else {
                     self.hubchannel.queue_mail_for_retry(dstname, mail);
                 }
             }
             HubMessage::SendingMailSucceeded { mail } => {
-                if self.sqlite_retryagent
-                    && let Some(id) = mail.queue_id
-                {
+                if let Some(id) = mail.queue_id {
                     self.hubchannel
                         .update_queued_mail(id, QueuedMailOutcome::Delivered);
                 }
             }
             HubMessage::SendingMailPermanentlyFailed { mail } => {
-                if self.sqlite_retryagent
-                    && let Some(id) = mail.queue_id
-                {
+                if let Some(id) = mail.queue_id {
                     self.hubchannel
                         .update_queued_mail(id, QueuedMailOutcome::PermanentlyFailed);
                 }
@@ -481,9 +444,7 @@ impl MailHub {
                     .queue_mail_for_sending(&dstname, mail.clone())
                     .is_err()
                 {
-                    if self.sqlite_retryagent
-                        && let Some(id) = mail.queue_id
-                    {
+                    if let Some(id) = mail.queue_id {
                         self.hubchannel
                             .update_queued_mail(id, QueuedMailOutcome::Retry);
                     } else {
@@ -502,11 +463,9 @@ impl MailHub {
             let comm = self.hubchannel.get_destination_channel(dst_name.clone());
             dst.start(comm);
         }
-        if let Some(ref mut retryagent) = self.retryagent {
-            info!(target: "MailHub", "Starting retryagent");
-            let comm = self.hubchannel.get_retryagent_channel();
-            retryagent.start(comm);
-        }
+        info!(target: "MailHub", "Starting retryagent");
+        let comm = self.hubchannel.get_retryagent_channel();
+        self.retryagent.start(comm);
         for (src_name, src) in &mut self.source_agents {
             info!(target: "MailHub", "Starting source: {}", src_name);
             let comm = self.hubchannel.get_source_channel(src_name.clone());
@@ -563,10 +522,8 @@ impl MailHub {
 
         // Last, the retryagent is shutdown.
         self.hubchannel.shutdown_retryagent();
-        if let Some(retryagent) = &mut self.retryagent {
-            retryagent.join();
-            info!(target: "MailHub", "Retryagent stopped");
-        }
+        self.retryagent.join();
+        info!(target: "MailHub", "Retryagent stopped");
     }
 
     pub fn get_stop_sender(&self) -> HubStopSender {

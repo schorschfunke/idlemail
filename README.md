@@ -107,17 +107,17 @@ The overall structure of the configuration file is:
             "<destination name>"
         ]
     },
-    "retryagent": { // optional; SQLite is the only supported type
-        // Configure persistent mail storage and retries
+    "retryagent": {
+        "delay": 60,
+        "path": "/var/lib/idlemail/retries.sqlite"
     }
 }
 ```
 
 # RetryAgents
-The optional SQLite RetryAgent is the only supported retry agent. When configured, it persists
-each fetched mail before acknowledging it on the IMAP server and retains it until delivery
-succeeds. Temporary send failures are retried after a configured delay. Without it, mails are
-not durably queued.
+The SQLite RetryAgent is always started. It persists each fetched mail before acknowledging it
+on the IMAP server and retains it until delivery succeeds. Temporary send failures are retried
+after the configured delay.
 
 If a mail should have been distributed to multiple destinations, of which only one failed, only the delivery to this destination will be attempted.
 
@@ -138,7 +138,6 @@ and backups accordingly.
 
 ```json
 {
-    "type": "sqlite",
     "delay": 60,
     "path": "/var/lib/idlemail/retries.sqlite"
 }
