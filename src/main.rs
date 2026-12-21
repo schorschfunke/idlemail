@@ -7,10 +7,7 @@ mod sources;
 use log::{debug, error, info};
 use signal::{trap::Trap, Signal};
 use std::time::{Duration, Instant};
-use magic::Cookie;
-use magic::cookie::Flags;
 use clap::Parser;
-use std::process::exit;
 
 #[derive(Parser)]
 #[command(author,version, about, long_about = None)]
@@ -43,23 +40,12 @@ fn main() {
     let cli = Cli::parse();
     let config_file = cli.config.unwrap();
 
-    // check if config file is a json file
-    let flags = Flags::MIME_TYPE;
-    let cookie = Cookie::open(flags);
-    let database = &Default::default();
-    let cookie = cookie.expect("Error loading database").load(database);
-    let m_type = cookie.expect("Error reading file").file(&config_file);
-    if m_type.unwrap() != "application/json" {
-        error!(target: "Idlemail", "This is no json file");
-        exit(1);
-    }
-    
     info!(target: "Idlemail", "Parsing configuration file");
     let config = match config::ConfigContainer::from_file(&config_file) {
         Ok(config) => config,
         Err(err) => {
             error!(target: "Idlemail", "Failed to parse configuration file: {}\n{}", config_file, err);
-            panic!();
+            std::process::exit(1);
         }
     };
     let mut mailhub = hub::MailHub::from_config(&config);
