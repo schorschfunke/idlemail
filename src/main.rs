@@ -18,6 +18,9 @@ struct Cli {
     /// Path to config file
     #[arg(short = 'c', long, value_name = "config",required=true,)]
     config: Option<String>,
+    /// Path to secrets file (passwords and database key, must have mode 0600)
+    #[arg(short = 's', long, value_name = "secrets", required = true)]
+    secrets: Option<String>,
 }
 fn init_logging() {
     let mut log_builder = pretty_env_logger::formatted_builder();
@@ -41,7 +44,11 @@ fn main() {
     let config_file = cli.config.unwrap();
 
     info!(target: "Idlemail", "Parsing configuration file");
-    let config = match config::ConfigContainer::from_file(&config_file) {
+    let secrets_file = cli.secrets.unwrap();
+    let config = match config::ConfigContainer::from_file(&config_file).and_then(|mut config| {
+        config.resolve_secrets(config::Secrets::from_file(&secrets_file)?)?;
+        Ok(config)
+    }) {
         Ok(config) => config,
         Err(err) => {
             error!(target: "Idlemail", "Failed to parse configuration file: {}\n{}", config_file, err);

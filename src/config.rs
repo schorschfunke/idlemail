@@ -8,8 +8,77 @@ pub struct ConfigContainer {
     pub sources: HashMap<String, SourceConfig>,
     pub retryagent: SQLiteRetryAgentConfig,
     pub mappings: HashMap<String, Vec<String>>,
+    #[serde(skip)]
+    pub db_key: Option<String>,
 }
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Secrets {
+    #[serde(default)]
+    pub db_key: Option<String>,
+    #[serde(default)]
+    pub passwords: HashMap<String, String>,
+}
+impl Secrets {
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Secrets, String> {
+        let file = File::open(path.as_ref())
+            .map_err(|e| format!("Failed to open secrets file: {}", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = file
+                .metadata()
+                .map_err(|e| format!("Failed to stat secrets file: {}", e))?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                return Err(format!(
+                    "Secrets file {} must not be accessible by group or others (mode {:o}), use chmod 600",
+                    path.as_ref().display(),
+                    mode & 0o777
+                ));
+            }
+        }
+        serde_json::from_reader(BufReader::new(file))
+            .map_err(|e| format!("Failed to parse secrets file: {}", e))
+    }
+}
+
+impl AuthMethod {
+    fn resolve(&mut self, secrets: &Secrets) -> Result<(), String> {
+        if let AuthMethod::Plain { password_ref, password, .. }
+        | AuthMethod::Login { password_ref, password, .. } = self
+        {
+            *password = secrets
+                .passwords
+                .get(password_ref.as_str())
+                .ok_or_else(|| format!("Unknown password reference: {}", password_ref))?
+                .clone();
+        }
+        Ok(())
+    }
+}
+
 impl ConfigContainer {
+    /// Fills in all passwords and the database key from the secrets file.
+    pub fn resolve_secrets(&mut self, secrets: Secrets) -> Result<(), String> {
+        for src in self.sources.values_mut() {
+            match src {
+                SourceConfig::ImapPoll(c) => c.auth.resolve(&secrets)?,
+                SourceConfig::ImapIdle(c) => c.auth.resolve(&secrets)?,
+                SourceConfig::Test(_) => {}
+            }
+        }
+        for dst in self.destinations.values_mut() {
+            if let DestinationConfig::Smtp(SmtpDestinationConfig { auth: Some(auth), .. }) = dst {
+                auth.resolve(&secrets)?;
+            }
+        }
+        self.db_key = secrets.db_key;
+        Ok(())
+    }
+
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<ConfigContainer, String> {
         let config_file =
             File::open(path).map_err(|e| format!("Failed to open config file: {}", e))?;
@@ -49,9 +118,20 @@ pub enum AuthMethod {
     #[serde(rename = "none")]
     None,
     #[serde(rename = "plain")]
-    Plain { user: String, password: String },
+    Plain {
+        user: String,
+        /// Name of the entry in the secrets file's `passwords` map
+        password_ref: String,
+        #[serde(skip)]
+        password: String,
+    },
     #[serde(rename = "login")]
-    Login { user: String, password: String },
+    Login {
+        user: String,
+        password_ref: String,
+        #[serde(skip)]
+        password: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -248,5 +328,43 @@ mod tests {
         .unwrap();
 
         assert!(ConfigContainer::from_file(file.path()).is_err());
+    }
+
+    #[test]
+    fn secrets_resolve_passwords_and_db_key() {
+        let mut config: ConfigContainer = serde_json::from_str(
+            r#"{"destinations":{},"sources":{"a":{"type":"imap_poll","server":"s","port":993,"interval":30,"keep":false,"auth":{"type":"login","user":"u","password_ref":"pw"}}},"retryagent":{"delay":60,"path":"r.sqlite"},"mappings":{}}"#,
+        )
+        .unwrap();
+        let secrets = |json: &str| serde_json::from_str::<super::Secrets>(json).unwrap();
+
+        assert!(config.resolve_secrets(secrets(r#"{"passwords":{}}"#)).is_err());
+        config
+            .resolve_secrets(secrets(r#"{"db_key":"k","passwords":{"pw":"secret"}}"#))
+            .unwrap();
+        assert_eq!(config.db_key.as_deref(), Some("k"));
+        match &config.sources["a"] {
+            SourceConfig::ImapPoll(c) => match &c.auth {
+                super::AuthMethod::Login { password, .. } => assert_eq!(password, "secret"),
+                _ => panic!("unexpected auth"),
+            },
+            _ => panic!("unexpected source"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_file_with_open_permissions_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(file, r#"{{"passwords":{{}}}}"#).unwrap();
+        let set = |mode| {
+            std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+
+        set(0o644);
+        assert!(super::Secrets::from_file(file.path()).is_err());
+        set(0o600);
+        assert!(super::Secrets::from_file(file.path()).is_ok());
     }
 }

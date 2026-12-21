@@ -68,12 +68,12 @@ impl MailDestination for SmtpDestination {
             if let Some(auth) = config.auth {
                 match auth {
                     AuthMethod::None => {}
-                    AuthMethod::Plain { user, password } => {
+                    AuthMethod::Plain { user, password, .. } => {
                         connection_builder = connection_builder
                             .credentials(auth::Credentials::new(user, password))
                             .authentication(vec![auth::Mechanism::Plain]);
                     }
-                    AuthMethod::Login { user, password } => {
+                    AuthMethod::Login { user, password, .. } => {
                         connection_builder = connection_builder
                             .credentials(auth::Credentials::new(user, password))
                             .authentication(vec![auth::Mechanism::Login]);

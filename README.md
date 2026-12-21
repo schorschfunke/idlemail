@@ -85,6 +85,19 @@ Configuration of Idlemail is done using a json configuration file.
 Per-message receive and distribution logging is configured independently for each IMAP source with the `logging` option. Set it to `true` to log mail activity or `false` to disable those entries. Source lifecycle and error logs are unaffected. If omitted, it defaults to `true`.
 For a complete example configuration file, have a look at `exampleconfig.json`.
 
+### Secrets
+Passwords and the retry database key are not stored in the configuration file. Instead, `auth` entries
+reference a password by name (`"password_ref": "<name>"`), and the values live in a separate secrets file
+passed with `-s`/`--secrets`:
+```json
+{
+    "db_key": "long-random-passphrase",
+    "passwords": { "<name>": "<password>" }
+}
+```
+The secrets file must not be readable by group or others (`chmod 600`), otherwise Idlemail refuses to start.
+Keep it out of version control and backups of the database. See `exampleconfig.secrets.json`.
+
 The overall structure of the configuration file is:
 ```
 {
@@ -129,8 +142,10 @@ Permanent delivery failures remain in the database with a failed status and are 
 automatically.
 This provides at-least-once delivery: if a destination accepts a mail but the process crashes
 before recording that success, the mail may be delivered again.
-The database contains full mail contents in plaintext, so protect its filesystem permissions
-and backups accordingly.
+If `db_key` is set in the secrets file, the database is encrypted with SQLCipher (AES-256). Without it, the
+database contains full mail contents in plaintext, so protect its filesystem permissions and backups accordingly.
+An existing unencrypted database cannot be opened with a key; migrate it with
+`ATTACH DATABASE 'new.sqlite' AS enc KEY '<db_key>'; SELECT sqlcipher_export('enc');` in the `sqlcipher` CLI.
 
 #### Configuration parameters
 - `delay`: Amount of seconds to wait before retrying a failed delivery.
