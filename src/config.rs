@@ -21,6 +21,34 @@ pub struct Secrets {
     pub passwords: HashMap<String, String>,
 }
 impl Secrets {
+    /// Reads systemd credentials: `db_key` and one `password.<name>` file per password.
+    pub fn from_credentials_dir<P: AsRef<Path>>(dir: P) -> Result<Secrets, String> {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("Failed to read credential {}: {}", path.display(), e))
+        };
+        let entries = std::fs::read_dir(dir.as_ref())
+            .map_err(|e| format!("Failed to read credentials directory: {}", e))?;
+        let mut secrets = Secrets {
+            db_key: None,
+            passwords: HashMap::new(),
+        };
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if name == "db_key" {
+                secrets.db_key = Some(read(&path)?);
+            } else if let Some(pw) = name.strip_prefix("password.") {
+                secrets.passwords.insert(pw.to_string(), read(&path)?);
+            }
+        }
+        Ok(secrets)
+    }
+
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Secrets, String> {
         let file = File::open(path.as_ref())
             .map_err(|e| format!("Failed to open secrets file: {}", e))?;
@@ -350,6 +378,19 @@ mod tests {
             },
             _ => panic!("unexpected source"),
         }
+    }
+
+    #[test]
+    fn secrets_are_read_from_systemd_credentials_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("db_key"), "k").unwrap();
+        std::fs::write(dir.path().join("password.a"), "pw").unwrap();
+        std::fs::write(dir.path().join("unrelated"), "x").unwrap();
+
+        let secrets = super::Secrets::from_credentials_dir(dir.path()).unwrap();
+        assert_eq!(secrets.db_key.as_deref(), Some("k"));
+        assert_eq!(secrets.passwords.len(), 1);
+        assert_eq!(secrets.passwords["a"], "pw");
     }
 
     #[cfg(unix)]
