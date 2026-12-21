@@ -2,18 +2,21 @@ use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::{
     config::RetryAgentConfig,
     destinations::{
-        exec::ExecDestination, smtp::SmtpDestination, testdst::TestDestination, MailDestination,
+        MailDestination, exec::ExecDestination, smtp::SmtpDestination, testdst::TestDestination,
     },
-    retryagents::{filesystem::FilesystemRetryAgent, memory::MemoryRetryAgent, MailRetryAgent},
+    retryagents::{
+        MailRetryAgent, filesystem::FilesystemRetryAgent, memory::MemoryRetryAgent,
+        sqlite::SQLiteRetryAgent,
+    },
     sources::{
-        imap_idle::ImapIdleSource, imap_poll::ImapPollSource, testsrc::TestSource, MailSource,
+        MailSource, imap_idle::ImapIdleSource, imap_poll::ImapPollSource, testsrc::TestSource,
     },
 };
 use async_std::{channel as async_mpsc, future::timeout as await_timeout, task};
 use log::{info, warn};
 use mpsc::RecvError;
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::mpsc,
     time::Duration,
@@ -308,6 +311,7 @@ impl MailHub {
             let retryagent: Box<dyn MailRetryAgent> = match c {
                 RetryAgentConfig::Memory(config) => Box::new(MemoryRetryAgent::new(config)),
                 RetryAgentConfig::Filesystem(config) => Box::new(FilesystemRetryAgent::new(config)),
+                RetryAgentConfig::SQLite(config) => Box::new(SQLiteRetryAgent::new(config)),
             };
             retryagent
         });

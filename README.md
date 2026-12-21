@@ -30,6 +30,7 @@ Split into sources, destinations, and the `MailHub`, which connects between them
 * [RetryAgents](#RetryAgents)
     * [Memory](#memory)
     * [Filesystem](#filesystem)
+    * [SQLite](#sqlite)
 
 ---
 
@@ -141,3 +142,18 @@ If Idlemail is restarted, this RetryAgent will restore the previous queue from t
 #### Configuration parameters
 - `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
 - `path`: Path to a folder in the filesystem, where this RetryAgent will save mails to and restore them from when starting.
+
+## SQLite
+This agent stores queued retry mails in a SQLite database and restores them after restart.
+
+#### Configuration parameters
+- `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
+- `path`: Path to the SQLite database file. The database and its retry-mail table are created automatically.
+
+```json
+{
+    "type": "sqlite",
+    "delay": 60,
+    "path": "/var/lib/idlemail/retries.sqlite"
+}
+```

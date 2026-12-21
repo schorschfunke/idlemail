@@ -182,17 +182,26 @@ pub struct FilesystemRetryAgentConfig {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
+pub struct SQLiteRetryAgentConfig {
+    pub delay: u64,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 #[serde(tag = "type")]
 pub enum RetryAgentConfig {
     #[serde(rename = "memory")]
     Memory(MemoryRetryAgentConfig),
     #[serde(rename = "filesystem")]
     Filesystem(FilesystemRetryAgentConfig),
+    #[serde(rename = "sqlite")]
+    SQLite(SQLiteRetryAgentConfig),
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SourceConfig;
+    use super::{RetryAgentConfig, SourceConfig};
 
     #[test]
     fn imap_source_logging_can_be_configured_independently() {
@@ -217,5 +226,16 @@ mod tests {
         .unwrap();
 
         assert!(matches!(poll, SourceConfig::ImapPoll(config) if config.logging));
+    }
+
+    #[test]
+    fn sqlite_retry_agent_config_is_supported() {
+        let config: RetryAgentConfig =
+            serde_json::from_str(r#"{"type":"sqlite","delay":60,"path":"retries.sqlite"}"#)
+                .unwrap();
+
+        assert!(
+            matches!(config, RetryAgentConfig::SQLite(config) if config.delay == 60 && config.path == "retries.sqlite")
+        );
     }
 }
