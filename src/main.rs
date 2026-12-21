@@ -8,7 +8,7 @@ mod sources;
 use log::{debug, error, info};
 use signal::{trap::Trap, Signal};
 use std::time::{Duration, Instant};
-use clap::Parser;
+use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(author,version, about, long_about = None)]
@@ -17,12 +17,34 @@ use clap::Parser;
 )]
 struct Cli {
     /// Path to config file
-    #[arg(short = 'c', long, value_name = "config",required=true,)]
+    #[arg(short = 'c', long, value_name = "config")]
     config: Option<String>,
     /// Path to secrets file (must have mode 0600). If omitted, systemd credentials
     /// from $CREDENTIALS_DIRECTORY are used
-    #[arg(short = 's', long, value_name = "secrets")]
+    #[arg(short = 's', long, value_name = "secrets", global = true)]
     secrets: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Reads a password from stdin and prints it as `password_enc` value, encrypted
+    /// with the master_key from the secrets
+    EncryptPassword,
+}
+
+fn encrypt_password_command(secrets_file: Option<&str>) -> Result<(), String> {
+    let secrets = config::Secrets::load(secrets_file)?;
+    let master_key = secrets
+        .master_key
+        .ok_or("No master_key set in the secrets")?;
+    let mut password = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut password)
+        .map_err(|e| format!("Failed to read password from stdin: {}", e))?;
+    let password = password.strip_suffix('\n').unwrap_or(&password);
+    println!("{}", crypto::encrypt_password(&master_key, password)?);
+    Ok(())
 }
 fn init_logging() {
     let mut log_builder = pretty_env_logger::formatted_builder();
@@ -43,20 +65,26 @@ fn main() {
 
     // commandline parsing
     let cli = Cli::parse();
-    let config_file = cli.config.unwrap();
+    if let Some(Command::EncryptPassword) = cli.command {
+        if let Err(err) = encrypt_password_command(cli.secrets.as_deref()) {
+            eprintln!("{}", err);
+            std::process::exit(1);
+        }
+        return;
+    }
+    let Some(config_file) = cli.config else {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "the following required arguments were not provided:\n  --config <config>",
+            )
+            .exit()
+    };
 
     info!(target: "Idlemail", "Parsing configuration file");
     let secrets_file = cli.secrets;
     let config = match config::ConfigContainer::from_file(&config_file).and_then(|mut config| {
-        let secrets = match &secrets_file {
-            Some(file) => config::Secrets::from_file(file)?,
-            None => {
-                let dir = std::env::var("CREDENTIALS_DIRECTORY").map_err(|_| {
-                    "No --secrets file given and CREDENTIALS_DIRECTORY is not set".to_string()
-                })?;
-                config::Secrets::from_credentials_dir(dir)?
-            }
-        };
+        let secrets = config::Secrets::load(secrets_file.as_deref())?;
         config.resolve_secrets(secrets)?;
         Ok(config)
     }) {

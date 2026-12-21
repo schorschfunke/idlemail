@@ -24,6 +24,19 @@ pub struct Secrets {
     pub passwords: HashMap<String, String>,
 }
 impl Secrets {
+    /// Loads the secrets file if given, otherwise systemd credentials.
+    pub fn load(file: Option<&str>) -> Result<Secrets, String> {
+        match file {
+            Some(file) => Secrets::from_file(file),
+            None => {
+                let dir = std::env::var("CREDENTIALS_DIRECTORY").map_err(|_| {
+                    "No --secrets file given and CREDENTIALS_DIRECTORY is not set".to_string()
+                })?;
+                Secrets::from_credentials_dir(dir)
+            }
+        }
+    }
+
     /// Reads systemd credentials: `db_key` and one `password.<name>` file per password.
     pub fn from_credentials_dir<P: AsRef<Path>>(dir: P) -> Result<Secrets, String> {
         let read = |path: &Path| {
