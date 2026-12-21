@@ -144,8 +144,7 @@ This provides at-least-once delivery: if a destination accepts a mail but the pr
 before recording that success, the mail may be delivered again.
 If `db_key` is set in the secrets file, the database is encrypted with SQLCipher (AES-256). Without it, the
 database contains full mail contents in plaintext, so protect its filesystem permissions and backups accordingly.
-An existing unencrypted database cannot be opened with a key; migrate it with
-`ATTACH DATABASE 'new.sqlite' AS enc KEY '<db_key>'; SELECT sqlcipher_export('enc');` in the `sqlcipher` CLI.
+An existing unencrypted database is encrypted automatically on the first start with a `db_key`; the plaintext file is replaced by the encrypted copy.
 
 #### Configuration parameters
 - `delay`: Amount of seconds to wait before retrying a failed delivery.
