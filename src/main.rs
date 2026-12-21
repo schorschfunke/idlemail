@@ -17,7 +17,6 @@ use std::process::exit;
 #[command(
     help_template = "{about-section}\n{author-with-newline} \n{usage-heading}  {usage} \n\n{all-args} {tab}"
 )]
-
 struct Cli {
     /// Path to config file
     #[arg(short = 'c', long, value_name = "config",required=true,)]
@@ -59,7 +58,7 @@ fn main() {
     let config = match config::ConfigContainer::from_file(&config_file) {
         Ok(config) => config,
         Err(err) => {
-            error!(target: "Idlemail", "Failed to parse configuration file: {}\n{}", &config_file, err);
+            error!(target: "Idlemail", "Failed to parse configuration file: {}\n{}", config_file, err);
             panic!();
         }
     };
