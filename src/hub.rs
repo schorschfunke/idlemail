@@ -4,10 +4,7 @@ use crate::{
     destinations::{
         MailDestination, exec::ExecDestination, smtp::SmtpDestination, testdst::TestDestination,
     },
-    retryagents::{
-        MailRetryAgent, filesystem::FilesystemRetryAgent, memory::MemoryRetryAgent,
-        sqlite::SQLiteRetryAgent,
-    },
+    retryagents::{MailRetryAgent, sqlite::SQLiteRetryAgent},
     sources::{
         MailSource, imap_idle::ImapIdleSource, imap_poll::ImapPollSource, testsrc::TestSource,
     },
@@ -387,8 +384,6 @@ impl MailHub {
 
         let retryagent = config.retryagent.as_ref().map(|c| {
             let retryagent: Box<dyn MailRetryAgent> = match c {
-                RetryAgentConfig::Memory(config) => Box::new(MemoryRetryAgent::new(config)),
-                RetryAgentConfig::Filesystem(config) => Box::new(FilesystemRetryAgent::new(config)),
                 RetryAgentConfig::SQLite(config) => Box::new(SQLiteRetryAgent::new(config)),
             };
             retryagent

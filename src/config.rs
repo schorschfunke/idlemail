@@ -38,11 +38,6 @@ impl ConfigContainer {
                 return Err(format!("Source: {} has no mapping", srcname));
             }
         }
-        if let Some(RetryAgentConfig::Filesystem(config)) = &self.retryagent
-            && !Path::new(&config.path).exists()
-        {
-            return Err("FilesystemRetryAgent: Path does not exist".to_string());
-        }
         Ok(())
     }
 }
@@ -169,19 +164,6 @@ pub enum DestinationConfig {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct MemoryRetryAgentConfig {
-    pub delay: u64,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct FilesystemRetryAgentConfig {
-    pub delay: u64,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
 pub struct SQLiteRetryAgentConfig {
     pub delay: u64,
     pub path: String,
@@ -191,10 +173,6 @@ pub struct SQLiteRetryAgentConfig {
 #[serde(deny_unknown_fields)]
 #[serde(tag = "type")]
 pub enum RetryAgentConfig {
-    #[serde(rename = "memory")]
-    Memory(MemoryRetryAgentConfig),
-    #[serde(rename = "filesystem")]
-    Filesystem(FilesystemRetryAgentConfig),
     #[serde(rename = "sqlite")]
     SQLite(SQLiteRetryAgentConfig),
 }
@@ -259,5 +237,16 @@ mod tests {
         assert!(
             matches!(config, RetryAgentConfig::SQLite(config) if config.delay == 60 && config.path == "retries.sqlite")
         );
+    }
+
+    #[test]
+    fn non_sqlite_retry_agents_are_rejected() {
+        for agent_type in ["memory", "filesystem"] {
+            let config = format!(
+                r#"{{"type":"{}","delay":60,"path":"retries.sqlite"}}"#,
+                agent_type
+            );
+            assert!(serde_json::from_str::<RetryAgentConfig>(&config).is_err());
+        }
     }
 }

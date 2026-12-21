@@ -28,8 +28,6 @@ Split into sources, destinations, and the `MailHub`, which connects between them
     * [Smtp](#smtp)
     * [Exec](#exec)
 * [RetryAgents](#RetryAgents)
-    * [Memory](#memory)
-    * [Filesystem](#filesystem)
     * [SQLite](#sqlite)
 
 ---
@@ -109,42 +107,19 @@ The overall structure of the configuration file is:
             "<destination name>"
         ]
     },
-    "retryagent": { // optional
-        // Configure the RetryAgent, which will try to re-schedule mails
-        // that were not sent, e.g. due to a temporary Destination failure
+    "retryagent": { // optional; SQLite is the only supported type
+        // Configure persistent mail storage and retries
     }
 }
 ```
 
 # RetryAgents
-Idlemail also employs the concept of RetryAgents. Destinations report failed sends to the
-`MailHub`, which can queue the mail and destination for another attempt after a configured
-delay. The Memory and Filesystem agents only store mails after a send failure has been reported;
-they do not protect mail that Idlemail has fetched but not yet attempted to send.
-
-The SQLite agent also persists every fetched mail before acknowledging it on the IMAP server,
-and retains it until delivery succeeds. Use it when mails must survive a process crash during
-forwarding.
+The optional SQLite RetryAgent is the only supported retry agent. When configured, it persists
+each fetched mail before acknowledging it on the IMAP server and retains it until delivery
+succeeds. Temporary send failures are retried after a configured delay. Without it, mails are
+not durably queued.
 
 If a mail should have been distributed to multiple destinations, of which only one failed, only the delivery to this destination will be attempted.
-
-Currently implemented RetryAgents are:
-
-## Memory
-RetryAgent that only stores messages in RAM.
-If Idlemail is shut down while this RetryAgent has mails in queue, the mails will most definitely be lost.
-
-#### Configuration parameters
-- `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
-
-## Filesystem
-RetryAgent that is an extension of the Memory agent.
-This agent stores mail in RAM, but also stores them in a designated (configured) folder in the filesystem.
-If Idlemail is restarted, this RetryAgent will restore the previous queue from the filesystm folder.
-
-#### Configuration parameters
-- `delay`: Amount of seconds to wait until submitting the mail for a re-attempted sending.
-- `path`: Path to a folder in the filesystem, where this RetryAgent will save mails to and restore them from when starting.
 
 ## SQLite
 This agent stores each received mail and its destination in a SQLite database before it is
