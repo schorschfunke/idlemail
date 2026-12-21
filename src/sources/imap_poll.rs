@@ -81,13 +81,15 @@ impl MailSource for ImapPollSource {
                                     );
                                 }
                             }
-                            if !config.keep && !unread_mails.is_empty() {
-                                if let Err(e) = task::block_on(con.delete_mails(&unread_mails)) {
-                                    warn!(
-                                        target: &log_target,
-                                        "Failed to deleted messages from mailbox\n{}", e
-                                    );
-                                }
+                            if !config.keep
+                                && !unread_mails.is_empty()
+                                && let Err(e) =
+                                    task::block_on(con.delete_mails(&unread_mails))
+                            {
+                                warn!(
+                                    target: &log_target,
+                                    "Failed to deleted messages from mailbox\n{}", e
+                                );
                             }
                         });
                     }

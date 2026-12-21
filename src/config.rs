@@ -38,10 +38,10 @@ impl ConfigContainer {
                 return Err(format!("Source: {} has no mapping", srcname));
             }
         }
-        if let Some(RetryAgentConfig::Filesystem(config)) = &self.retryagent {
-            if !Path::new(&config.path).exists() {
-                return Err("FilesystemRetryAgent: Path does not exist".to_string());
-            }
+        if let Some(RetryAgentConfig::Filesystem(config)) = &self.retryagent
+            && !Path::new(&config.path).exists()
+        {
+            return Err("FilesystemRetryAgent: Path does not exist".to_string());
         }
         Ok(())
     }
