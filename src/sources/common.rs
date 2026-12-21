@@ -93,7 +93,7 @@ impl ImapConnection {
         if self.session.lock().await.is_none() {
             let client = self.client()?;
             let session = match self.auth.clone() {
-                AuthMethod::Login { user, password } => {
+                AuthMethod::Login { user, password, .. } => {
                     task::block_on(client.login(user, password))
                 }
                 _ => {

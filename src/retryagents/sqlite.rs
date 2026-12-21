@@ -20,6 +20,51 @@ struct DueRetryMail {
     mail_data: Vec<u8>,
 }
 
+fn probe(connection: &Connection) -> rusqlite::Result<()> {
+    connection.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+}
+
+fn open_encrypted(path: &str, key: &str) -> rusqlite::Result<Connection> {
+    let connection = Connection::open(path)?;
+    connection.pragma_update(None, "key", key)?;
+    // Fails here (instead of later) if the key is wrong or the file is not encrypted
+    probe(&connection)?;
+    Ok(connection)
+}
+
+/// Encrypts an existing plaintext database in place via a verified temporary copy.
+fn encrypt_plaintext_database(path: &str, key: &str) -> rusqlite::Result<()> {
+    let temp_path = format!("{}.encrypting", path);
+    let _ = std::fs::remove_file(&temp_path);
+    {
+        let plain = Connection::open(path)?;
+        plain.execute("ATTACH DATABASE ?1 AS enc KEY ?2", params![temp_path, key])?;
+        plain.query_row("SELECT sqlcipher_export('enc')", [], |_| Ok(()))?;
+        plain.execute("DETACH DATABASE enc", [])?;
+    }
+    open_encrypted(&temp_path, key)?;
+    std::fs::rename(&temp_path, path)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+fn open_database(path: &str, key: Option<&str>) -> rusqlite::Result<Connection> {
+    let Some(key) = key else {
+        return Connection::open(path);
+    };
+    match open_encrypted(path, key) {
+        Err(err) => {
+            let is_plaintext = Connection::open(path).and_then(|c| probe(&c)).is_ok();
+            if !is_plaintext {
+                return Err(err);
+            }
+            info!("Encrypting existing plaintext retry database {}", path);
+            encrypt_plaintext_database(path, key)?;
+            open_encrypted(path, key)
+        }
+        ok => ok,
+    }
+}
+
 fn initialize_database(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS retry_mails (
@@ -130,14 +175,16 @@ fn reject_queue_messages(channel: &crate::hub::HubRetryAgentChannel, reason: &st
 pub struct SQLiteRetryAgent {
     log_target: String,
     config: SQLiteRetryAgentConfig,
+    db_key: Option<String>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl SQLiteRetryAgent {
-    pub fn new(config: &SQLiteRetryAgentConfig) -> Self {
+    pub fn new(config: &SQLiteRetryAgentConfig, db_key: Option<String>) -> Self {
         Self {
             log_target: "RetryAgent[SQLite]".to_string(),
             config: config.clone(),
+            db_key,
             worker: None,
         }
     }
@@ -154,6 +201,7 @@ impl MailAgent for SQLiteRetryAgent {
 impl MailRetryAgent for SQLiteRetryAgent {
     fn start(&mut self, channel: crate::hub::HubRetryAgentChannel) {
         let config = self.config.clone();
+        let db_key = self.db_key.clone();
         let log_target = self.log_target.clone();
 
         self.worker = Some(thread::spawn(move || {
@@ -168,7 +216,7 @@ impl MailRetryAgent for SQLiteRetryAgent {
             };
             let mut connection = match dir_result
                 .map_err(|e| e.to_string())
-                .and_then(|_| Connection::open(&config.path).map_err(|e| e.to_string()))
+                .and_then(|_| open_database(&config.path, db_key.as_deref()).map_err(|e| e.to_string()))
             {
                 Ok(connection) => connection,
                 Err(e) => {
@@ -323,7 +371,7 @@ impl MailRetryAgent for SQLiteRetryAgent {
 
 #[cfg(test)]
 mod tests {
-    use super::{due_mails, initialize_database, queue_incoming_mail, store_mail};
+    use super::{due_mails, initialize_database, open_database, queue_incoming_mail, store_mail};
     use crate::hub::Mail;
     use rusqlite::Connection;
 
@@ -435,5 +483,45 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn plaintext_database_is_encrypted_automatically() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("plain.sqlite");
+        let path = path.to_str().unwrap();
+        {
+            let connection = Connection::open(path).unwrap();
+            initialize_database(&connection).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO retry_mails (due_time, dstname, mail_from_src, mail_data) VALUES (1, 'd', 's', x'00')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let connection = open_database(path, Some("key")).unwrap();
+        let count: i64 = connection
+            .query_row("SELECT count(*) FROM retry_mails", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(connection);
+        assert!(Connection::open(path).unwrap().prepare("SELECT 1 FROM retry_mails").is_err());
+        assert!(open_database(path, Some("other")).is_err());
+    }
+
+    #[test]
+    fn encrypted_database_requires_the_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("enc.sqlite");
+        let path = path.to_str().unwrap();
+        let connection = open_database(path, Some("right")).unwrap();
+        initialize_database(&connection).unwrap();
+        drop(connection);
+
+        assert!(open_database(path, Some("wrong")).is_err());
+        assert!(open_database(path, None).unwrap().prepare("SELECT 1 FROM retry_mails").is_err());
+        assert!(open_database(path, Some("right")).is_ok());
     }
 }
