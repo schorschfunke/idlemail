@@ -54,6 +54,17 @@
 		"trashmail1@example.org": [ "destination@example.org" ],
 		"trashmail2@example.org": [ "destination@example.org" ]
 	},
+	"filters": {
+		"spam": {
+			"type": "rspamd",
+			"server": "127.0.0.1",
+			"port": 11333,
+			"drop_actions": [ "reject" ]
+		}
+	},
+	"filter_mappings": {
+		"trashmail1@example.org": [ "spam" ]
+	},
 	"retryagent": {
 		"delay": 60,
 		"path": "/tmp/imapfetch_retryagent.sqlite"

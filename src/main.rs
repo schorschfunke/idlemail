@@ -1,5 +1,6 @@
 mod config;
 mod destinations;
+mod filters;
 mod hub;
 mod retryagents;
 mod sources;

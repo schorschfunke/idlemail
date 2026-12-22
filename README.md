@@ -27,6 +27,9 @@ Split into sources, destinations, and the `MailHub`, which connects between them
 * [Destinations](#destinations)
     * [Smtp](#smtp)
     * [Exec](#exec)
+* [Filters](#filters)
+    * [Rspamd](#rspamd)
+    * [Exec filter](#exec-filter)
 * [RetryAgents](#RetryAgents)
     * [SQLite](#sqlite)
 
@@ -80,6 +83,20 @@ Additionally to that, imapfetch sets some custom environment variables with info
 - `executable`: Path to the executable to spawn for each mail
 - \[`arguments`\]: Optional string array of arguments to pass to the exectuable
 - \[`environment`\]: Optional Hashmap (json object) of environment variables that should be set additionally to, or overwrite variables inherited from imapfetch's environment.
+
+# Filters
+Filters inspect each mail inside the `MailHub` before it is queued for delivery. They are defined in the `filters` section and assigned per source (ordered) in `filter_mappings`.
+A mail dropped by a filter is treated as handled by its source (marked read / deleted as configured). If a filter fails (e.g. rspamd unreachable), the mail is not accepted and is fetched again later, so no mail is lost. Filters run synchronously in the hub, so keep their timeouts short.
+
+## Rspamd
+Sends the mail to rspamd's `/checkv2` HTTP endpoint. `X-Spam-Flag`, `X-Spam-Score` and `X-Spam-Action` headers are prepended to the mail; mails whose rspamd action is listed in `drop_actions` are dropped.
+- `server`, \[`port`\] (default 11333)
+- \[`password_ref`\]: Password reference into the secrets file
+- \[`timeout`\]: Seconds, default 30
+- \[`drop_actions`\]: Default `["reject"]`
+
+## Exec filter
+Like the exec destination (`executable`, `arguments`, `environment`; `IMAPFETCH_SOURCE` and `IMAPFETCH_FILTER` are set), but the exit code decides: `0` accepts (non-empty stdout replaces the mail), `1` drops, anything else is an error.
 
 ## Configuration
 Configuration of Imapfetch is done using a json configuration file.

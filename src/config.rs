@@ -8,6 +8,11 @@ pub struct ConfigContainer {
     pub sources: HashMap<String, SourceConfig>,
     pub retryagent: SQLiteRetryAgentConfig,
     pub mappings: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub filters: HashMap<String, FilterConfig>,
+    /// Source name -> ordered list of filter names applied before queueing
+    #[serde(default)]
+    pub filter_mappings: HashMap<String, Vec<String>>,
     #[serde(skip)]
     pub db_key: Option<String>,
 }
@@ -98,6 +103,19 @@ impl ConfigContainer {
                 SourceConfig::Test(_) => {}
             }
         }
+        for filter in self.filters.values_mut() {
+            if let FilterConfig::Rspamd(c) = filter {
+                if let Some(r) = &c.password_ref {
+                    c.password = Some(
+                        secrets
+                            .passwords
+                            .get(r.as_str())
+                            .ok_or_else(|| format!("Unknown password reference: {}", r))?
+                            .clone(),
+                    );
+                }
+            }
+        }
         for dst in self.destinations.values_mut() {
             if let DestinationConfig::Smtp(SmtpDestinationConfig { auth: Some(auth), .. }) = dst {
                 auth.resolve(&secrets)?;
@@ -126,6 +144,19 @@ impl ConfigContainer {
                     return Err(format!(
                         "Unknown destination: {} specified in mappings",
                         dstname
+                    ));
+                }
+            }
+        }
+        for (srcname, filters) in &self.filter_mappings {
+            if !self.sources.contains_key(srcname) {
+                return Err(format!("Unknown source: {} specified in filter_mappings", srcname));
+            }
+            for filtername in filters {
+                if !self.filters.contains_key(filtername) {
+                    return Err(format!(
+                        "Unknown filter: {} specified in filter_mappings",
+                        filtername
                     ));
                 }
             }
@@ -264,6 +295,56 @@ pub enum DestinationConfig {
     Smtp(SmtpDestinationConfig),
     #[serde(rename = "exec")]
     Exec(ExecDestinationConfig),
+}
+
+// #########
+// # Filters
+// #########
+
+fn default_rspamd_port() -> u16 {
+    11333
+}
+fn default_rspamd_timeout() -> u64 {
+    30
+}
+fn default_rspamd_drop_actions() -> Vec<String> {
+    vec!["reject".to_owned()]
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RspamdFilterConfig {
+    pub server: String,
+    #[serde(default = "default_rspamd_port")]
+    pub port: u16,
+    /// Reference into the secrets file for the rspamd controller/worker password
+    pub password_ref: Option<String>,
+    #[serde(skip)]
+    pub password: Option<String>,
+    /// Timeout in seconds for the whole request
+    #[serde(default = "default_rspamd_timeout")]
+    pub timeout: u64,
+    /// rspamd actions for which the mail is dropped instead of being tagged
+    #[serde(default = "default_rspamd_drop_actions")]
+    pub drop_actions: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ExecFilterConfig {
+    pub executable: String,
+    pub arguments: Option<Vec<String>>,
+    pub environment: Option<HashMap<String, String>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+#[serde(tag = "type")]
+pub enum FilterConfig {
+    #[serde(rename = "rspamd")]
+    Rspamd(RspamdFilterConfig),
+    #[serde(rename = "exec")]
+    Exec(ExecFilterConfig),
 }
 
 // #############
