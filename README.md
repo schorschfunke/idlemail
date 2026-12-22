@@ -87,6 +87,15 @@ Configuration of Imapfetch is done using a json configuration file.
 Per-message receive and distribution logging is configured independently for each IMAP source with the `logging` option. Set it to `true` to log mail activity or `false` to disable those entries. Source lifecycle and error logs are unaffected. If omitted, it defaults to `true`.
 For a complete example configuration file, have a look at `exampleconfig.json`.
 
+### systemd watchdog
+When run as a systemd service with `Type=notify` and `WatchdogSec=`, Imapfetch sends `READY=1`, and pings the watchdog only while all sources are healthy (worker alive and heartbeat fresh). If the hub hangs or a source keeps failing, systemd restarts the service:
+```ini
+[Service]
+Type=notify
+WatchdogSec=60
+Restart=on-failure
+```
+
 ### Secrets
 Passwords and the retry database key are not stored in the configuration file. Instead, `auth` entries
 reference a password by name (`"password_ref": "<name>"`), and the values live in a separate secrets file

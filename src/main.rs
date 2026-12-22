@@ -3,6 +3,7 @@ mod destinations;
 mod hub;
 mod retryagents;
 mod sources;
+mod systemd;
 
 use log::{debug, error, info};
 use signal::{trap::Trap, Signal};
