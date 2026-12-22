@@ -36,6 +36,8 @@ Split into sources, destinations, and the `MailHub`, which connects between them
 Sources are (as the name states), the sources for incoming mails.
 Imapfetch currently supports the following source implementations:
 
+The hub supervises the IMAP sources every 10 seconds: each source reports a heartbeat, and a source whose worker thread died or whose heartbeat is stale is restarted automatically (logged as a warning). ImapIDLE additionally reconnects with exponential backoff (5 s up to 5 min).
+
 ## ImapPoll
 This source uses the IMAP protocoll, by regularly polling for new unread mails in the whole source account recursively.
 - Downloaded mails are marked as read

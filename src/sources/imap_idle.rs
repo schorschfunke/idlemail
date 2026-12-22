@@ -1,4 +1,7 @@
-use super::{MailSource, common::ImapConnection};
+use super::{
+    MailSource,
+    common::{Backoff, ImapConnection},
+};
 use crate::{
     config::ImapIdleSourceConfig,
     hub::{HubSourceChannel, Mail, MailAgent},
@@ -33,7 +36,31 @@ impl MailAgent for ImapIdleSource {
             .expect("Thread exited with errors");
     }
 }
+/// Waits before the next reconnect attempt; returns true if the source was asked to stop meanwhile
+fn backoff_sleep(channel: &HubSourceChannel, backoff: &mut Backoff) -> bool {
+    channel.heartbeat();
+    let delay = backoff.next_delay();
+    matches!(
+        channel.next_timeout(delay),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    )
+}
+
 impl MailSource for ImapIdleSource {
+    fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.is_finished())
+    }
+    fn heartbeat_timeout(&self) -> Option<Duration> {
+        // an idle wait lasts up to renewinterval, plus reconnect backoff and scan time
+        Some(
+            Duration::from_secs(self.config.renewinterval * 2)
+                + Backoff::MAX
+                + Duration::from_secs(600),
+        )
+    }
+    fn abandon(&mut self) {
+        self.worker.take();
+    }
     fn start(&mut self, channel: HubSourceChannel) {
         info!(target: &self.log_target, "Starting");
         trace!(target: &self.log_target, "Using Configuration:\n{:?}", self.config);
@@ -48,8 +75,13 @@ impl MailSource for ImapIdleSource {
 
             let stop_future = channel.next().fuse();
             pin_mut!(stop_future);
+            let mut backoff = Backoff::new();
 
             loop {
+                if channel.is_closed() {
+                    return;
+                }
+                channel.heartbeat();
                 let mut unread_mails = Vec::new();
                 let mut retry_scan = false;
                 match task::block_on(con.iter_unseen_by_name(&config.path)) {
@@ -100,7 +132,10 @@ impl MailSource for ImapIdleSource {
                     retry_scan = true;
                 }
                 if retry_scan {
-                    thread::sleep(Duration::from_secs(5));
+                    if backoff_sleep(&channel, &mut backoff) {
+                        info!(target: &log_target, "Stopping");
+                        return;
+                    }
                     continue;
                 }
 
@@ -122,7 +157,10 @@ impl MailSource for ImapIdleSource {
                             );
                             // connection-lost errors should be handled by the connection, so this could
                             // be an authentication error, or a temporary unavailable server. Wait a bit and retry
-                            thread::sleep(Duration::from_secs(5));
+                            if backoff_sleep(&channel, &mut backoff) {
+                                info!(target: &log_target, "Stopping");
+                                return;
+                            }
                             continue;
                         }
                     }
@@ -134,10 +172,15 @@ impl MailSource for ImapIdleSource {
                                 "Failed to enter IMAP IDLE state:\n{}",
                                 e.backtrace()
                             );
-                            thread::sleep(Duration::from_secs(5));
+                            if backoff_sleep(&channel, &mut backoff) {
+                                info!(target: &log_target, "Stopping");
+                                return;
+                            }
                             continue;
                         }
                     };
+                    backoff.reset();
+                    channel.heartbeat();
                     // dropping the StopSource interrupts idle, the variable thus needs a name.
                     let (idle_future, _stopsrc) =
                         idle_handle.wait_with_timeout(Duration::from_secs(config.renewinterval));

@@ -36,6 +36,15 @@ impl MailAgent for ImapPollSource {
     }
 }
 impl MailSource for ImapPollSource {
+    fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.is_finished())
+    }
+    fn heartbeat_timeout(&self) -> Option<Duration> {
+        Some(Duration::from_secs(self.config.interval * 2 + 600))
+    }
+    fn abandon(&mut self) {
+        self.worker.take();
+    }
     fn start(&mut self, channel: HubSourceChannel) {
         info!(target: &self.log_target, "Starting");
         trace!(target: &self.log_target, "Using Configuration:\n{:?}", self.config);
@@ -47,10 +56,12 @@ impl MailSource for ImapPollSource {
         self.worker = Some(thread::spawn(move || {
             let con = ImapConnection::new(config.server.clone(), config.port, config.auth.clone());
             loop {
+                channel.heartbeat();
                 debug!(target: &log_target, "Polling for unread mails");
                 match con.iter_mailboxes_recursive(None) {
                     Ok(mailboxes) => {
                         mailboxes.for_each(|mailbox| {
+                            channel.heartbeat();
                             let mut unread_mails = Vec::new();
                             match task::block_on(con.iter_unseen(&mailbox)) {
                                 Ok(unseen_messages) => unseen_messages.for_each(|unseen_message| {
