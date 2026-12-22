@@ -148,6 +148,22 @@ impl ConfigContainer {
                 }
             }
         }
+        for (filtername, filter) in &self.filters {
+            let route = filter.route();
+            for (field, dstname) in route
+                .drop_to
+                .iter()
+                .map(|d| ("drop_to", d))
+                .chain(route.greylist_to.iter().map(|d| ("greylist_to", d)))
+            {
+                if !self.destinations.contains_key(dstname) {
+                    return Err(format!(
+                        "Unknown destination: {} specified in {} of filter {}",
+                        dstname, field, filtername
+                    ));
+                }
+            }
+        }
         for (srcname, filters) in &self.filter_mappings {
             if !self.sources.contains_key(srcname) {
                 return Err(format!("Unknown source: {} specified in filter_mappings", srcname));
@@ -327,6 +343,15 @@ pub struct RspamdFilterConfig {
     /// rspamd actions for which the mail is dropped instead of being tagged
     #[serde(default = "default_rspamd_drop_actions")]
     pub drop_actions: Vec<String>,
+    /// Destinations that receive mails this filter would drop, instead of discarding them
+    #[serde(default)]
+    pub drop_to: Vec<String>,
+    /// Destinations that receive greylisted mails (rspamd action "greylist")
+    #[serde(default)]
+    pub greylist_to: Vec<String>,
+    /// Also deliver redirected mails to the source's regular destinations
+    #[serde(default)]
+    pub also_deliver: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -335,6 +360,36 @@ pub struct ExecFilterConfig {
     pub executable: String,
     pub arguments: Option<Vec<String>>,
     pub environment: Option<HashMap<String, String>>,
+    /// Destinations that receive mails this filter would drop, instead of discarding them
+    #[serde(default)]
+    pub drop_to: Vec<String>,
+    /// Also deliver redirected mails to the source's regular destinations
+    #[serde(default)]
+    pub also_deliver: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FilterRoute {
+    pub drop_to: Vec<String>,
+    pub greylist_to: Vec<String>,
+    pub also_deliver: bool,
+}
+
+impl FilterConfig {
+    pub fn route(&self) -> FilterRoute {
+        match self {
+            FilterConfig::Rspamd(c) => FilterRoute {
+                drop_to: c.drop_to.clone(),
+                greylist_to: c.greylist_to.clone(),
+                also_deliver: c.also_deliver,
+            },
+            FilterConfig::Exec(c) => FilterRoute {
+                drop_to: c.drop_to.clone(),
+                greylist_to: vec![],
+                also_deliver: c.also_deliver,
+            },
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -373,6 +428,17 @@ mod tests {
         .unwrap();
 
         assert!(ConfigContainer::from_file(file.path()).is_ok());
+    }
+
+    #[test]
+    fn filter_drop_to_must_reference_a_known_destination() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            file,
+            r#"{{"destinations":{{}},"sources":{{}},"filters":{{"f":{{"type":"exec","executable":"x","drop_to":["nope"]}}}},"retryagent":{{"delay":60,"path":"r.sqlite"}},"mappings":{{}}}}"#
+        )
+        .unwrap();
+        assert!(ConfigContainer::from_file(file.path()).is_err());
     }
 
     #[test]

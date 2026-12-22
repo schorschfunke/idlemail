@@ -1,4 +1,5 @@
 use crate::systemd;
+use crate::config::FilterRoute;
 use crate::filters::{self, MailFilter, Verdict};
 use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::{
@@ -367,6 +368,12 @@ pub trait MailAgent {
     fn join(&mut self);
 }
 
+enum Filtered {
+    Deliver(Mail),
+    Redirect(Mail, Vec<String>),
+    Dropped,
+}
+
 pub struct MailHub {
     destination_agents: HashMap<String, Box<dyn MailDestination>>,
     source_agents: HashMap<String, Box<dyn MailSource>>,
@@ -375,6 +382,7 @@ pub struct MailHub {
     mappings: HashMap<String, Vec<String>>,
     filters: HashMap<String, Box<dyn MailFilter>>,
     filter_mappings: HashMap<String, Vec<String>>,
+    filter_routes: HashMap<String, FilterRoute>,
     hubchannel: HubChannel,
 }
 impl MailHub {
@@ -436,26 +444,56 @@ impl MailHub {
                 .map(|(name, cfg)| (name.clone(), filters::from_config(name, cfg)))
                 .collect(),
             filter_mappings: config.filter_mappings.clone(),
+            filter_routes: config
+                .filters
+                .iter()
+                .map(|(name, cfg)| (name.clone(), cfg.route()))
+                .collect(),
             hubchannel,
         }
     }
 
-    /// Runs the source's filter chain. `Ok(None)` means the mail was dropped.
-    fn apply_filters(&self, srcname: &str, mut mail: Mail) -> Result<Option<Mail>, String> {
+    /// Runs the source's filter chain. A mail dropped by a filter with `drop_to`
+    /// is redirected to those destinations instead of being discarded.
+    fn apply_filters(&self, srcname: &str, mut mail: Mail) -> Result<Filtered, String> {
         let Some(names) = self.filter_mappings.get(srcname) else {
-            return Ok(Some(mail));
+            return Ok(Filtered::Deliver(mail));
         };
         for name in names {
             let filter = self.filters.get(name).expect("Unknown filter");
-            match filter.check(srcname, mail.data)? {
-                Verdict::Accept(data) => mail = Mail::from_rfc822(srcname.to_owned(), data),
-                Verdict::Drop(reason) => {
-                    info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
-                    return Ok(None);
+            let route = self.filter_routes.get(name).cloned().unwrap_or_default();
+            let (data, reason, targets) = match filter.check(srcname, mail.data.clone())? {
+                Verdict::Accept(data) => {
+                    mail = Mail::from_rfc822(srcname.to_owned(), data);
+                    continue;
+                }
+                Verdict::Greylist(data) if route.greylist_to.is_empty() => {
+                    // no greylist target configured: deliver normally (tagged)
+                    mail = Mail::from_rfc822(srcname.to_owned(), data);
+                    continue;
+                }
+                Verdict::Greylist(data) => (data, "greylisted".to_owned(), route.greylist_to),
+                Verdict::Drop(reason) => (mail.data.clone(), reason, route.drop_to),
+            };
+            if targets.is_empty() {
+                info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
+                return Ok(Filtered::Dropped);
+            }
+            let mut dstlist = targets;
+            if route.also_deliver {
+                for dst in self.mappings.get(srcname).into_iter().flatten() {
+                    if !dstlist.contains(dst) {
+                        dstlist.push(dst.clone());
+                    }
                 }
             }
+            info!(target: "MailHub", "Mail from source {} redirected to {:?}: {}", srcname, dstlist, reason);
+            return Ok(Filtered::Redirect(
+                Mail::from_rfc822(srcname.to_owned(), data),
+                dstlist,
+            ));
         }
-        Ok(Some(mail))
+        Ok(Filtered::Deliver(mail))
     }
 
     fn handle_message(&self, msg: HubMessage) -> bool {
@@ -479,12 +517,15 @@ impl MailHub {
                     info!(target: "MailHub", "Mail from source {}", srcname);
                 }
                 let result = match self.apply_filters(&srcname, mail) {
-                    Ok(Some(mail)) => {
+                    Ok(Filtered::Deliver(mail)) => {
                         let dstlist = self.mappings.get(&srcname).cloned().unwrap_or_default();
                         self.hubchannel.queue_new_mail(dstlist, mail)
                     }
+                    Ok(Filtered::Redirect(mail, dstlist)) => {
+                        self.hubchannel.queue_new_mail(dstlist, mail)
+                    }
                     // dropped by a filter: report success so the source treats it as handled
-                    Ok(None) => Ok(()),
+                    Ok(Filtered::Dropped) => Ok(()),
                     Err(e) => Err(e),
                 };
                 let _ = persisted.send(result);

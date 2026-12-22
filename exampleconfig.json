@@ -59,7 +59,8 @@
 			"type": "rspamd",
 			"server": "127.0.0.1",
 			"port": 11333,
-			"drop_actions": [ "reject" ]
+			"drop_actions": [ "reject" ],
+			"drop_to": [ "execdst" ]
 		}
 	},
 	"filter_mappings": {
