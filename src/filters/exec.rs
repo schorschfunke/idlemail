@@ -73,6 +73,7 @@ mod tests {
                 executable: "/bin/sh".into(),
                 arguments: Some(vec!["-c".into(), script.into()]),
                 environment: None,
+                drop_to: vec![],
             },
         )
         .check("src", b"mail".to_vec())

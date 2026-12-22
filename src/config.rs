@@ -148,6 +148,16 @@ impl ConfigContainer {
                 }
             }
         }
+        for (filtername, filter) in &self.filters {
+            for dstname in filter.drop_to() {
+                if !self.destinations.contains_key(dstname) {
+                    return Err(format!(
+                        "Unknown destination: {} specified in drop_to of filter {}",
+                        dstname, filtername
+                    ));
+                }
+            }
+        }
         for (srcname, filters) in &self.filter_mappings {
             if !self.sources.contains_key(srcname) {
                 return Err(format!("Unknown source: {} specified in filter_mappings", srcname));
@@ -327,6 +337,9 @@ pub struct RspamdFilterConfig {
     /// rspamd actions for which the mail is dropped instead of being tagged
     #[serde(default = "default_rspamd_drop_actions")]
     pub drop_actions: Vec<String>,
+    /// Destinations that receive mails this filter would drop, instead of discarding them
+    #[serde(default)]
+    pub drop_to: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -335,6 +348,18 @@ pub struct ExecFilterConfig {
     pub executable: String,
     pub arguments: Option<Vec<String>>,
     pub environment: Option<HashMap<String, String>>,
+    /// Destinations that receive mails this filter would drop, instead of discarding them
+    #[serde(default)]
+    pub drop_to: Vec<String>,
+}
+
+impl FilterConfig {
+    pub fn drop_to(&self) -> &[String] {
+        match self {
+            FilterConfig::Rspamd(c) => &c.drop_to,
+            FilterConfig::Exec(c) => &c.drop_to,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -373,6 +398,17 @@ mod tests {
         .unwrap();
 
         assert!(ConfigContainer::from_file(file.path()).is_ok());
+    }
+
+    #[test]
+    fn filter_drop_to_must_reference_a_known_destination() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(
+            file,
+            r#"{{"destinations":{{}},"sources":{{}},"filters":{{"f":{{"type":"exec","executable":"x","drop_to":["nope"]}}}},"retryagent":{{"delay":60,"path":"r.sqlite"}},"mappings":{{}}}}"#
+        )
+        .unwrap();
+        assert!(ConfigContainer::from_file(file.path()).is_err());
     }
 
     #[test]

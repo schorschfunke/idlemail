@@ -126,6 +126,7 @@ mod tests {
                 password: None,
                 timeout: 5,
                 drop_actions: vec!["reject".into()],
+                drop_to: vec![],
             },
         )
     }

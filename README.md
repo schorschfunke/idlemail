@@ -86,7 +86,7 @@ Additionally to that, imapfetch sets some custom environment variables with info
 
 # Filters
 Filters inspect each mail inside the `MailHub` before it is queued for delivery. They are defined in the `filters` section and assigned per source (ordered) in `filter_mappings`.
-A mail dropped by a filter is treated as handled by its source (marked read / deleted as configured). If a filter fails (e.g. rspamd unreachable), the mail is not accepted and is fetched again later, so no mail is lost. Filters run synchronously in the hub, so keep their timeouts short.
+A mail dropped by a filter can instead be forwarded to specific destinations via the filter's `drop_to` (list of destination names, used in place of the source's normal mapping, e.g. a spam mailbox). Without `drop_to`, a dropped mail is treated as handled by its source (marked read / deleted as configured). If a filter fails (e.g. rspamd unreachable), the mail is not accepted and is fetched again later, so no mail is lost. Filters run synchronously in the hub, so keep their timeouts short.
 
 ## Rspamd
 Sends the mail to rspamd's `/checkv2` HTTP endpoint. `X-Spam-Flag`, `X-Spam-Score` and `X-Spam-Action` headers are prepended to the mail; mails whose rspamd action is listed in `drop_actions` are dropped.
@@ -94,6 +94,7 @@ Sends the mail to rspamd's `/checkv2` HTTP endpoint. `X-Spam-Flag`, `X-Spam-Scor
 - \[`password_ref`\]: Password reference into the secrets file
 - \[`timeout`\]: Seconds, default 30
 - \[`drop_actions`\]: Default `["reject"]`
+- \[`drop_to`\]: Destinations receiving dropped mails instead of discarding them (also available on the exec filter)
 
 ## Exec filter
 Like the exec destination (`executable`, `arguments`, `environment`; `IMAPFETCH_SOURCE` and `IMAPFETCH_FILTER` are set), but the exit code decides: `0` accepts (non-empty stdout replaces the mail), `1` drops, anything else is an error.
