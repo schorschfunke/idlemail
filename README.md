@@ -1,6 +1,6 @@
 # Imapfetch
 
-Imapfetch is a clone of fetchmail, focused around more modern usage scenarios, such as the support for an arbitrary amount of IDLE connections for low forwarding latency.
+Imapfetch is a fork from idlemail which is a clone of fetchmail, focused around more modern usage scenarios, such as the support for an arbitrary amount of IDLE connections for low forwarding latency.
 
 The architecture of Imapfetch is fairly simple.
 Split into sources, destinations, and the `MailHub`, which connects between them:
