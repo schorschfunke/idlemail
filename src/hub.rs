@@ -379,8 +379,10 @@ impl MailHub {
             source_agents.insert(srcname.clone(), source_agent);
         }
 
-        let retryagent: Box<dyn MailRetryAgent> =
-            Box::new(SQLiteRetryAgent::new(&config.retryagent, config.db_key.clone()));
+        let retryagent: Box<dyn MailRetryAgent> = Box::new(SQLiteRetryAgent::new(
+            &config.retryagent,
+            config.db_key.clone(),
+        ));
 
         Self {
             destination_agents,

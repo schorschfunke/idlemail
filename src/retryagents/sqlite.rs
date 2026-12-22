@@ -214,10 +214,9 @@ impl MailRetryAgent for SQLiteRetryAgent {
                 Some(dir) if !dir.as_os_str().is_empty() => std::fs::create_dir_all(dir),
                 _ => Ok(()),
             };
-            let mut connection = match dir_result
-                .map_err(|e| e.to_string())
-                .and_then(|_| open_database(&config.path, db_key.as_deref()).map_err(|e| e.to_string()))
-            {
+            let mut connection = match dir_result.map_err(|e| e.to_string()).and_then(|_| {
+                open_database(&config.path, db_key.as_deref()).map_err(|e| e.to_string())
+            }) {
                 Ok(connection) => connection,
                 Err(e) => {
                     let reason = format!("Failed to open retry database {}: {}", config.path, e);
@@ -507,7 +506,12 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
         drop(connection);
-        assert!(Connection::open(path).unwrap().prepare("SELECT 1 FROM retry_mails").is_err());
+        assert!(
+            Connection::open(path)
+                .unwrap()
+                .prepare("SELECT 1 FROM retry_mails")
+                .is_err()
+        );
         assert!(open_database(path, Some("other")).is_err());
     }
 
@@ -521,7 +525,12 @@ mod tests {
         drop(connection);
 
         assert!(open_database(path, Some("wrong")).is_err());
-        assert!(open_database(path, None).unwrap().prepare("SELECT 1 FROM retry_mails").is_err());
+        assert!(
+            open_database(path, None)
+                .unwrap()
+                .prepare("SELECT 1 FROM retry_mails")
+                .is_err()
+        );
         assert!(open_database(path, Some("right")).is_ok());
     }
 }

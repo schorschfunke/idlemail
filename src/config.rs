@@ -50,8 +50,8 @@ impl Secrets {
     }
 
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Secrets, String> {
-        let file = File::open(path.as_ref())
-            .map_err(|e| format!("Failed to open secrets file: {}", e))?;
+        let file =
+            File::open(path.as_ref()).map_err(|e| format!("Failed to open secrets file: {}", e))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -75,8 +75,16 @@ impl Secrets {
 
 impl AuthMethod {
     fn resolve(&mut self, secrets: &Secrets) -> Result<(), String> {
-        if let AuthMethod::Plain { password_ref, password, .. }
-        | AuthMethod::Login { password_ref, password, .. } = self
+        if let AuthMethod::Plain {
+            password_ref,
+            password,
+            ..
+        }
+        | AuthMethod::Login {
+            password_ref,
+            password,
+            ..
+        } = self
         {
             *password = secrets
                 .passwords
@@ -99,7 +107,10 @@ impl ConfigContainer {
             }
         }
         for dst in self.destinations.values_mut() {
-            if let DestinationConfig::Smtp(SmtpDestinationConfig { auth: Some(auth), .. }) = dst {
+            if let DestinationConfig::Smtp(SmtpDestinationConfig {
+                auth: Some(auth), ..
+            }) = dst
+            {
                 auth.resolve(&secrets)?;
             }
         }
@@ -366,7 +377,11 @@ mod tests {
         .unwrap();
         let secrets = |json: &str| serde_json::from_str::<super::Secrets>(json).unwrap();
 
-        assert!(config.resolve_secrets(secrets(r#"{"passwords":{}}"#)).is_err());
+        assert!(
+            config
+                .resolve_secrets(secrets(r#"{"passwords":{}}"#))
+                .is_err()
+        );
         config
             .resolve_secrets(secrets(r#"{"db_key":"k","passwords":{"pw":"secret"}}"#))
             .unwrap();
