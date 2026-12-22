@@ -1,4 +1,5 @@
 use crate::systemd;
+use crate::config::FilterRoute;
 use crate::filters::{self, MailFilter, Verdict};
 use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::{
@@ -381,7 +382,7 @@ pub struct MailHub {
     mappings: HashMap<String, Vec<String>>,
     filters: HashMap<String, Box<dyn MailFilter>>,
     filter_mappings: HashMap<String, Vec<String>>,
-    filter_drop_to: HashMap<String, Vec<String>>,
+    filter_routes: HashMap<String, FilterRoute>,
     hubchannel: HubChannel,
 }
 impl MailHub {
@@ -443,10 +444,10 @@ impl MailHub {
                 .map(|(name, cfg)| (name.clone(), filters::from_config(name, cfg)))
                 .collect(),
             filter_mappings: config.filter_mappings.clone(),
-            filter_drop_to: config
+            filter_routes: config
                 .filters
                 .iter()
-                .map(|(name, cfg)| (name.clone(), cfg.drop_to().to_vec()))
+                .map(|(name, cfg)| (name.clone(), cfg.route()))
                 .collect(),
             hubchannel,
         }
@@ -460,18 +461,37 @@ impl MailHub {
         };
         for name in names {
             let filter = self.filters.get(name).expect("Unknown filter");
-            match filter.check(srcname, mail.data.clone())? {
-                Verdict::Accept(data) => mail = Mail::from_rfc822(srcname.to_owned(), data),
-                Verdict::Drop(reason) => {
-                    let redirect = self.filter_drop_to.get(name).cloned().unwrap_or_default();
-                    if redirect.is_empty() {
-                        info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
-                        return Ok(Filtered::Dropped);
+            let route = self.filter_routes.get(name).cloned().unwrap_or_default();
+            let (data, reason, targets) = match filter.check(srcname, mail.data.clone())? {
+                Verdict::Accept(data) => {
+                    mail = Mail::from_rfc822(srcname.to_owned(), data);
+                    continue;
+                }
+                Verdict::Greylist(data) if route.greylist_to.is_empty() => {
+                    // no greylist target configured: deliver normally (tagged)
+                    mail = Mail::from_rfc822(srcname.to_owned(), data);
+                    continue;
+                }
+                Verdict::Greylist(data) => (data, "greylisted".to_owned(), route.greylist_to),
+                Verdict::Drop(reason) => (mail.data.clone(), reason, route.drop_to),
+            };
+            if targets.is_empty() {
+                info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
+                return Ok(Filtered::Dropped);
+            }
+            let mut dstlist = targets;
+            if route.also_deliver {
+                for dst in self.mappings.get(srcname).into_iter().flatten() {
+                    if !dstlist.contains(dst) {
+                        dstlist.push(dst.clone());
                     }
-                    info!(target: "MailHub", "Mail from source {} redirected to {:?}: {}", srcname, redirect, reason);
-                    return Ok(Filtered::Redirect(mail, redirect));
                 }
             }
+            info!(target: "MailHub", "Mail from source {} redirected to {:?}: {}", srcname, dstlist, reason);
+            return Ok(Filtered::Redirect(
+                Mail::from_rfc822(srcname.to_owned(), data),
+                dstlist,
+            ));
         }
         Ok(Filtered::Deliver(mail))
     }
