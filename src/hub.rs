@@ -14,9 +14,23 @@ use mpsc::RecvError;
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    sync::mpsc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// How often the hub checks whether the source workers are still healthy
+const SUPERVISE_INTERVAL: Duration = Duration::from_secs(10);
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 #[derive(Clone, Debug)]
 pub struct Mail {
@@ -67,6 +81,7 @@ pub struct HubChannel {
     recv: mpsc::Receiver<HubMessage>,
     destinations: HashMap<String, mpsc::Sender<DestinationMessage>>,
     sources: HashMap<String, async_mpsc::Sender<SourceMessage>>,
+    source_heartbeats: HashMap<String, Arc<AtomicU64>>,
     retryagent_sender: Option<mpsc::Sender<RetryAgentMessage>>,
     retryagent_recv: Option<mpsc::Receiver<RetryAgentMessage>>,
 }
@@ -79,6 +94,7 @@ impl HubChannel {
             recv: main_recv,
             destinations: HashMap::new(),
             sources: HashMap::new(),
+            source_heartbeats: HashMap::new(),
             retryagent_sender: Some(retryagent_sender),
             retryagent_recv: Some(retryagent_recv),
         }
@@ -86,6 +102,14 @@ impl HubChannel {
 
     pub fn next(&self) -> HubMessage {
         self.recv.recv().unwrap()
+    }
+    pub fn next_timeout(&self, timeout: Duration) -> Option<HubMessage> {
+        self.recv.recv_timeout(timeout).ok()
+    }
+    /// Seconds since the source last reported a sign of life
+    pub fn source_heartbeat_age(&self, name: &str) -> Option<u64> {
+        let last = self.source_heartbeats.get(name)?.load(Ordering::Relaxed);
+        Some(unix_now().saturating_sub(last))
     }
     pub fn try_next(&self) -> Option<HubMessage> {
         self.recv.try_recv().ok()
@@ -178,8 +202,13 @@ impl HubChannel {
     }
     pub fn get_source_channel(&mut self, name: String) -> HubSourceChannel {
         let (src_send, src_recv) = async_mpsc::bounded(1);
+        // replacing a previous sender closes the channel of a previous (abandoned) worker
         self.sources.insert(name.clone(), src_send);
+        let heartbeat = Arc::new(AtomicU64::new(unix_now()));
+        self.source_heartbeats
+            .insert(name.clone(), heartbeat.clone());
         HubSourceChannel {
+            heartbeat,
             name,
             sender: self.sender.clone(),
             recv: src_recv,
@@ -239,11 +268,20 @@ impl HubDestinationChannel {
 
 pub enum SourceMessage {}
 pub struct HubSourceChannel {
+    heartbeat: Arc<AtomicU64>,
     pub(crate) name: String,
     pub(crate) sender: mpsc::Sender<HubMessage>,
     pub(crate) recv: async_mpsc::Receiver<SourceMessage>,
 }
 impl HubSourceChannel {
+    /// Reports that the source is alive and making progress
+    pub fn heartbeat(&self) {
+        self.heartbeat.store(unix_now(), Ordering::Relaxed);
+    }
+    /// True if the hub asked this worker to stop (shutdown or replacement)
+    pub fn is_closed(&self) -> bool {
+        self.recv.is_closed()
+    }
     pub async fn next(&self) -> Option<SourceMessage> {
         self.recv.recv().await.ok()
     }
@@ -456,6 +494,27 @@ impl MailHub {
         false
     }
 
+    /// Restarts sources whose worker died or stopped reporting heartbeats
+    fn supervise_sources(&mut self) {
+        for (src_name, src) in &mut self.source_agents {
+            let reason = if src.is_finished() {
+                "worker thread exited unexpectedly".to_string()
+            } else if let (Some(limit), Some(age)) = (
+                src.heartbeat_timeout(),
+                self.hubchannel.source_heartbeat_age(src_name),
+            ) && age > limit.as_secs()
+            {
+                format!("no heartbeat for {}s", age)
+            } else {
+                continue;
+            };
+            warn!(target: "MailHub", "Source {} unhealthy ({}); restarting", src_name, reason);
+            src.abandon();
+            let comm = self.hubchannel.get_source_channel(src_name.clone());
+            src.start(comm);
+        }
+    }
+
     pub fn run(&mut self) {
         info!(target: "MailHub", "Starting.");
         for (dst_name, dst) in &mut self.destination_agents {
@@ -473,10 +532,16 @@ impl MailHub {
         }
 
         info!(target: "MailHub", "Starting distribution loop");
+        let mut last_supervision = Instant::now();
         loop {
-            let msg = self.hubchannel.next();
-            if self.handle_message(msg) {
+            if let Some(msg) = self.hubchannel.next_timeout(SUPERVISE_INTERVAL)
+                && self.handle_message(msg)
+            {
                 break;
+            }
+            if last_supervision.elapsed() >= SUPERVISE_INTERVAL {
+                self.supervise_sources();
+                last_supervision = Instant::now();
             }
         }
         info!(target: "MailHub", "Exited distribution loop");

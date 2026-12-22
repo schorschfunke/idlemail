@@ -12,7 +12,31 @@ use futures_rustls::{
     client::TlsStream,
     rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
-use std::{collections::VecDeque, sync::Arc, vec};
+use std::{collections::VecDeque, sync::Arc, time::Duration, vec};
+
+/// Exponential backoff for reconnect attempts
+pub struct Backoff {
+    current: Duration,
+}
+impl Backoff {
+    pub const INITIAL: Duration = Duration::from_secs(5);
+    pub const MAX: Duration = Duration::from_secs(300);
+
+    pub fn new() -> Self {
+        Self {
+            current: Self::INITIAL,
+        }
+    }
+    /// Returns the delay to wait now and doubles the next one
+    pub fn next_delay(&mut self) -> Duration {
+        let delay = self.current;
+        self.current = (self.current * 2).min(Self::MAX);
+        delay
+    }
+    pub fn reset(&mut self) {
+        self.current = Self::INITIAL;
+    }
+}
 
 pub type ImapClient = async_imap::Client<TlsStream<TcpStream>>;
 pub type MailboxName = async_imap::types::Name;
