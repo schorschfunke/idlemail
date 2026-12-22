@@ -55,8 +55,8 @@ impl MailDestination for ExecDestination {
                 if let Some(environment) = config.environment.as_ref() {
                     exec_config.envs(environment);
                 }
-                exec_config.env("IDLEMAIL_DESTINATION", &name);
-                exec_config.env("IDLEMAIL_SOURCE", &mail.from_src);
+                exec_config.env("IMAPFETCH_DESTINATION", &name);
+                exec_config.env("IMAPFETCH_SOURCE", &mail.from_src);
 
                 match exec_config.spawn() {
                     Ok(ref mut child) => {
@@ -203,9 +203,9 @@ mod tests {
         (dir, executable_path)
     }
 
-    define_envargs_method! {envargs_correct: "ENV_IDLEMAIL_TESTARG".to_owned() => "the correct testvalue".to_owned() }
-    define_envargs_method! {envargs_incorrect: "ENV_IDLEMAIL_TESTARG".to_owned() => "the incorrect testvalue".to_owned() }
-    define_envargs_method! {envargs_incorrect2: "ENV_IDLEMAIL_WRONGARG".to_owned() => "the incorrect testvalue".to_owned() }
+    define_envargs_method! {envargs_correct: "ENV_IMAPFETCH_TESTARG".to_owned() => "the correct testvalue".to_owned() }
+    define_envargs_method! {envargs_incorrect: "ENV_IMAPFETCH_TESTARG".to_owned() => "the incorrect testvalue".to_owned() }
+    define_envargs_method! {envargs_incorrect2: "ENV_IMAPFETCH_WRONGARG".to_owned() => "the incorrect testvalue".to_owned() }
 
     #[test_case(vec!["ARG0", "ARG1"], envargs_correct() => true)]
     #[test_case(vec!["ARG1", "ARG0"], envargs_correct() => false)]
@@ -222,9 +222,9 @@ mod tests {
             cd $(dirname "$0")
             if [ "$1" != "ARG0" ]; then echo "Argument0 incorrect"; exit 1; fi
             if [ "$2" != "ARG1" ]; then echo "Argument1 incorrect"; exit 1; fi
-            if [ "$IDLEMAIL_SOURCE" != "unit-test source 0" ]; then echo "Source ENV-Param incorrect"; exit 1; fi
-            if [ "$IDLEMAIL_DESTINATION" != "unit-test exec dst" ]; then echo "Destination ENV-param incorrect"; exit 1; fi
-            if [ "$ENV_IDLEMAIL_TESTARG" != "the correct testvalue" ]; then echo "Wrong custom env argument"; exit 1; fi
+            if [ "$IMAPFETCH_SOURCE" != "unit-test source 0" ]; then echo "Source ENV-Param incorrect"; exit 1; fi
+            if [ "$IMAPFETCH_DESTINATION" != "unit-test exec dst" ]; then echo "Destination ENV-param incorrect"; exit 1; fi
+            if [ "$ENV_IMAPFETCH_TESTARG" != "the correct testvalue" ]; then echo "Wrong custom env argument"; exit 1; fi
             BODY_MD5=$(cat | md5sum | awk '{{ print $1 }}');
             if [ "$BODY_MD5" != "{}" ]; then echo "Mail body Hash-Mismatch"; exit 1; fi
         "#,
