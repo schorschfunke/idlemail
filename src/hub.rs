@@ -1,3 +1,4 @@
+use crate::systemd;
 use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::{
     destinations::{
@@ -494,8 +495,10 @@ impl MailHub {
         false
     }
 
-    /// Restarts sources whose worker died or stopped reporting heartbeats
-    fn supervise_sources(&mut self) {
+    /// Restarts sources whose worker died or stopped reporting heartbeats.
+    /// Returns true if all sources were healthy.
+    fn supervise_sources(&mut self) -> bool {
+        let mut all_healthy = true;
         for (src_name, src) in &mut self.source_agents {
             let reason = if src.is_finished() {
                 "worker thread exited unexpectedly".to_string()
@@ -508,11 +511,13 @@ impl MailHub {
             } else {
                 continue;
             };
+            all_healthy = false;
             warn!(target: "MailHub", "Source {} unhealthy ({}); restarting", src_name, reason);
             src.abandon();
             let comm = self.hubchannel.get_source_channel(src_name.clone());
             src.start(comm);
         }
+        all_healthy
     }
 
     pub fn run(&mut self) {
@@ -532,18 +537,26 @@ impl MailHub {
         }
 
         info!(target: "MailHub", "Starting distribution loop");
+        // systemd watchdog: ping at least twice per WatchdogSec, but only while all sources are healthy
+        let supervise_interval = systemd::watchdog_interval()
+            .map(|w| (w / 2).min(SUPERVISE_INTERVAL))
+            .unwrap_or(SUPERVISE_INTERVAL);
+        systemd::notify("READY=1");
         let mut last_supervision = Instant::now();
         loop {
-            if let Some(msg) = self.hubchannel.next_timeout(SUPERVISE_INTERVAL)
+            if let Some(msg) = self.hubchannel.next_timeout(supervise_interval)
                 && self.handle_message(msg)
             {
                 break;
             }
-            if last_supervision.elapsed() >= SUPERVISE_INTERVAL {
-                self.supervise_sources();
+            if last_supervision.elapsed() >= supervise_interval {
+                if self.supervise_sources() {
+                    systemd::notify("WATCHDOG=1");
+                }
                 last_supervision = Instant::now();
             }
         }
+        systemd::notify("STOPPING=1");
         info!(target: "MailHub", "Exited distribution loop");
         info!(target: "MailHub", "Shutting down");
 
