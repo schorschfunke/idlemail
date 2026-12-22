@@ -1,4 +1,5 @@
 use crate::systemd;
+use crate::filters::{self, MailFilter, Verdict};
 use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::{
     destinations::{
@@ -372,6 +373,8 @@ pub struct MailHub {
     source_logging: HashMap<String, bool>,
     retryagent: Box<dyn MailRetryAgent>,
     mappings: HashMap<String, Vec<String>>,
+    filters: HashMap<String, Box<dyn MailFilter>>,
+    filter_mappings: HashMap<String, Vec<String>>,
     hubchannel: HubChannel,
 }
 impl MailHub {
@@ -427,8 +430,32 @@ impl MailHub {
             source_logging,
             retryagent,
             mappings: config.mappings.clone(),
+            filters: config
+                .filters
+                .iter()
+                .map(|(name, cfg)| (name.clone(), filters::from_config(name, cfg)))
+                .collect(),
+            filter_mappings: config.filter_mappings.clone(),
             hubchannel,
         }
+    }
+
+    /// Runs the source's filter chain. `Ok(None)` means the mail was dropped.
+    fn apply_filters(&self, srcname: &str, mut mail: Mail) -> Result<Option<Mail>, String> {
+        let Some(names) = self.filter_mappings.get(srcname) else {
+            return Ok(Some(mail));
+        };
+        for name in names {
+            let filter = self.filters.get(name).expect("Unknown filter");
+            match filter.check(srcname, mail.data)? {
+                Verdict::Accept(data) => mail = Mail::from_rfc822(srcname.to_owned(), data),
+                Verdict::Drop(reason) => {
+                    info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(mail))
     }
 
     fn handle_message(&self, msg: HubMessage) -> bool {
@@ -451,8 +478,15 @@ impl MailHub {
                 if logging {
                     info!(target: "MailHub", "Mail from source {}", srcname);
                 }
-                let dstlist = self.mappings.get(&srcname).cloned().unwrap_or_default();
-                let result = self.hubchannel.queue_new_mail(dstlist, mail);
+                let result = match self.apply_filters(&srcname, mail) {
+                    Ok(Some(mail)) => {
+                        let dstlist = self.mappings.get(&srcname).cloned().unwrap_or_default();
+                        self.hubchannel.queue_new_mail(dstlist, mail)
+                    }
+                    // dropped by a filter: report success so the source treats it as handled
+                    Ok(None) => Ok(()),
+                    Err(e) => Err(e),
+                };
                 let _ = persisted.send(result);
             }
             HubMessage::SendingMailFailed { dstname, mail } => {
