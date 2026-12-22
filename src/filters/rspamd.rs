@@ -95,7 +95,11 @@ impl MailFilter for RspamdFilter {
             )));
         }
         let spam = !matches!(action, "no action" | "greylist");
-        Ok(Verdict::Accept(tag(data, spam, score, action)))
+        let tagged = tag(data, spam, score, action);
+        if action == "greylist" {
+            return Ok(Verdict::Greylist(tagged));
+        }
+        Ok(Verdict::Accept(tagged))
     }
 }
 
@@ -110,7 +114,9 @@ mod tests {
         thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf);
+            // drain the request (headers and body are sent separately) so closing doesn't reset the connection
+            s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
             s.write_all(response.as_bytes()).unwrap();
         });
         port
@@ -127,6 +133,8 @@ mod tests {
                 timeout: 5,
                 drop_actions: vec!["reject".into()],
                 drop_to: vec![],
+                greylist_to: vec![],
+                also_deliver: false,
             },
         )
     }
@@ -146,6 +154,15 @@ mod tests {
         assert!(matches!(
             filter(port).check("s", b"x".to_vec()),
             Ok(Verdict::Drop(_))
+        ));
+    }
+
+    #[test]
+    fn greylist_action_yields_greylist_verdict() {
+        let port = serve("HTTP/1.0 200 OK\r\n\r\n{\"action\":\"greylist\",\"score\":4}");
+        assert!(matches!(
+            filter(port).check("s", b"x".to_vec()),
+            Ok(Verdict::Greylist(_))
         ));
     }
 

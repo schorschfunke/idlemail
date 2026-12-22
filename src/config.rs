@@ -149,11 +149,17 @@ impl ConfigContainer {
             }
         }
         for (filtername, filter) in &self.filters {
-            for dstname in filter.drop_to() {
+            let route = filter.route();
+            for (field, dstname) in route
+                .drop_to
+                .iter()
+                .map(|d| ("drop_to", d))
+                .chain(route.greylist_to.iter().map(|d| ("greylist_to", d)))
+            {
                 if !self.destinations.contains_key(dstname) {
                     return Err(format!(
-                        "Unknown destination: {} specified in drop_to of filter {}",
-                        dstname, filtername
+                        "Unknown destination: {} specified in {} of filter {}",
+                        dstname, field, filtername
                     ));
                 }
             }
@@ -340,6 +346,12 @@ pub struct RspamdFilterConfig {
     /// Destinations that receive mails this filter would drop, instead of discarding them
     #[serde(default)]
     pub drop_to: Vec<String>,
+    /// Destinations that receive greylisted mails (rspamd action "greylist")
+    #[serde(default)]
+    pub greylist_to: Vec<String>,
+    /// Also deliver redirected mails to the source's regular destinations
+    #[serde(default)]
+    pub also_deliver: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -351,13 +363,31 @@ pub struct ExecFilterConfig {
     /// Destinations that receive mails this filter would drop, instead of discarding them
     #[serde(default)]
     pub drop_to: Vec<String>,
+    /// Also deliver redirected mails to the source's regular destinations
+    #[serde(default)]
+    pub also_deliver: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FilterRoute {
+    pub drop_to: Vec<String>,
+    pub greylist_to: Vec<String>,
+    pub also_deliver: bool,
 }
 
 impl FilterConfig {
-    pub fn drop_to(&self) -> &[String] {
+    pub fn route(&self) -> FilterRoute {
         match self {
-            FilterConfig::Rspamd(c) => &c.drop_to,
-            FilterConfig::Exec(c) => &c.drop_to,
+            FilterConfig::Rspamd(c) => FilterRoute {
+                drop_to: c.drop_to.clone(),
+                greylist_to: c.greylist_to.clone(),
+                also_deliver: c.also_deliver,
+            },
+            FilterConfig::Exec(c) => FilterRoute {
+                drop_to: c.drop_to.clone(),
+                greylist_to: vec![],
+                also_deliver: c.also_deliver,
+            },
         }
     }
 }

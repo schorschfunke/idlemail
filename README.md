@@ -95,6 +95,8 @@ Sends the mail to rspamd's `/checkv2` HTTP endpoint. `X-Spam-Flag`, `X-Spam-Scor
 - \[`timeout`\]: Seconds, default 30
 - \[`drop_actions`\]: Default `["reject"]`
 - \[`drop_to`\]: Destinations receiving dropped mails instead of discarding them (also available on the exec filter)
+- \[`greylist_to`\]: Destinations receiving mails with rspamd action `greylist` (tagged) instead of the regular ones; without it, greylisted mails are delivered normally
+- \[`also_deliver`\]: Default `false`; if `true`, redirected mails (`drop_to`/`greylist_to`) are additionally delivered to the source's regular destinations (also available on the exec filter)
 
 ## Exec filter
 Like the exec destination (`executable`, `arguments`, `environment`; `IMAPFETCH_SOURCE` and `IMAPFETCH_FILTER` are set), but the exit code decides: `0` accepts (non-empty stdout replaces the mail), `1` drops, anything else is an error.

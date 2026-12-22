@@ -9,6 +9,8 @@ pub mod rspamd;
 pub enum Verdict {
     /// Deliver the mail, possibly modified by the filter
     Accept(Vec<u8>),
+    /// Mail is greylisted (tagged); delivered normally unless `greylist_to` is configured
+    Greylist(Vec<u8>),
     /// Silently discard the mail
     Drop(String),
 }
