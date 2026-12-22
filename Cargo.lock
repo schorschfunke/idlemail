@@ -880,8 +880,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "idlemail"
-version = "0.5.0"
+name = "imapfetch"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-imap",

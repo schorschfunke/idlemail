@@ -1,6 +1,6 @@
 [package]
-name = "idlemail"
-version = "0.5.0"
+name = "imapfetch"
+version = "1.0.0"
 authors = ["Markus Ebner <info@ebner-markus.de>"]
 edition = "2024"
 

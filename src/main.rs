@@ -44,7 +44,7 @@ fn main() {
     let cli = Cli::parse();
     let config_file = cli.config.unwrap();
 
-    info!(target: "Idlemail", "Parsing configuration file");
+    info!(target: "Imapfetch", "Parsing configuration file");
     let secrets_file = cli.secrets;
     let config = match config::ConfigContainer::from_file(&config_file).and_then(|mut config| {
         let secrets = match &secrets_file {
@@ -61,7 +61,7 @@ fn main() {
     }) {
         Ok(config) => config,
         Err(err) => {
-            error!(target: "Idlemail", "Failed to parse configuration file: {}\n{}", config_file, err);
+            error!(target: "Imapfetch", "Failed to parse configuration file: {}\n{}", config_file, err);
             std::process::exit(1);
         }
     };
@@ -69,15 +69,15 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     {
-        debug!(target: "Idlemail", "Registering Signal traps (INT, TERM)");
+        debug!(target: "Imapfetch", "Registering Signal traps (INT, TERM)");
         let trap = Trap::trap(&[Signal::SIGINT, Signal::SIGTERM]);
         let stop_token = mailhub.get_stop_sender();
-        debug!(target: "Idlemail", "Starting signal observer thread");
+        debug!(target: "Imapfetch", "Starting signal observer thread");
         std::thread::spawn(move || loop {
             match trap.wait(Instant::now() + Duration::from_millis(50)) {
                 Some(Signal::SIGINT) | Some(Signal::SIGTERM) => {
-                    info!(target: "Idlemail", "Received termination signal");
-                    info!(target: "Idlemail", "Initiating shutdown");
+                    info!(target: "Imapfetch", "Received termination signal");
+                    info!(target: "Imapfetch", "Initiating shutdown");
                     stop_token.stop();
                     return;
                 }

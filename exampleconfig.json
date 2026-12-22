@@ -56,6 +56,6 @@
 	},
 	"retryagent": {
 		"delay": 60,
-		"path": "/tmp/idlemail_retryagent.sqlite"
+		"path": "/tmp/imapfetch_retryagent.sqlite"
 	}
 }
