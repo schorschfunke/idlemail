@@ -2,7 +2,7 @@ use crate::{
     config::SQLiteRetryAgentConfig,
     hub::{Mail, MailAgent, RetryAgentMessage},
 };
-use log::{debug, error, info, warn};
+use log::{error, info};
 use rusqlite::{Connection, params};
 use std::{
     path::Path,
@@ -263,10 +263,7 @@ impl MailRetryAgent for SQLiteRetryAgent {
                         if let Err(e) = &result {
                             error!(target: &log_target, "{}", e);
                         }
-                        debug!(target: &log_target, "Stored incoming mail {} for {:?}: {:?}", mail.hash, dstnames, result);
-                        if persisted.send(result).is_err() {
-                            warn!(target: &log_target, "Mail {} was stored but the source no longer waits for confirmation", mail.hash);
-                        }
+                        let _ = persisted.send(result);
                     }
                     Ok(RetryAgentMessage::QueueMail { dstname, mail }) => {
                         let due_time = SystemTime::now()
@@ -295,9 +292,10 @@ impl MailRetryAgent for SQLiteRetryAgent {
                         }
                     }
                     Ok(RetryAgentMessage::MailDelivered { id }) => {
-                        match connection.execute("DELETE FROM retry_mails WHERE id = ?1", [id]) {
-                            Ok(rows) => debug!(target: &log_target, "Removed delivered mail {} from queue ({} rows)", id, rows),
-                            Err(e) => error!(target: &log_target, "Failed to remove delivered mail {}: {}", id, e),
+                        if let Err(e) =
+                            connection.execute("DELETE FROM retry_mails WHERE id = ?1", [id])
+                        {
+                            error!(target: &log_target, "Failed to remove delivered mail {}: {}", id, e);
                         }
                     }
                     Ok(RetryAgentMessage::MailPermanentlyFailed { id }) => {
@@ -314,7 +312,6 @@ impl MailRetryAgent for SQLiteRetryAgent {
                         }
                     }
                     Ok(RetryAgentMessage::RetryQueuedMail { id }) => {
-                        debug!(target: &log_target, "Rescheduling queued mail {}", id);
                         let due_time = SystemTime::now()
                             .checked_add(Duration::from_secs(config.delay))
                             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
