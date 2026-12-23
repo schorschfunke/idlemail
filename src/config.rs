@@ -349,9 +349,12 @@ pub struct RspamdFilterConfig {
     /// Destinations that receive greylisted mails (rspamd action "greylist")
     #[serde(default)]
     pub greylist_to: Vec<String>,
-    /// Also deliver redirected mails to the source's regular destinations
+    /// Also deliver greylisted mails to the source's regular destinations
     #[serde(default)]
-    pub also_deliver: bool,
+    pub greylist_also_deliver: bool,
+    /// Also deliver dropped mails (see `drop_to`) to the source's regular destinations
+    #[serde(default)]
+    pub drop_also_deliver: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -363,16 +366,17 @@ pub struct ExecFilterConfig {
     /// Destinations that receive mails this filter would drop, instead of discarding them
     #[serde(default)]
     pub drop_to: Vec<String>,
-    /// Also deliver redirected mails to the source's regular destinations
+    /// Also deliver dropped mails (see `drop_to`) to the source's regular destinations
     #[serde(default)]
-    pub also_deliver: bool,
+    pub drop_also_deliver: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct FilterRoute {
     pub drop_to: Vec<String>,
+    pub drop_also_deliver: bool,
     pub greylist_to: Vec<String>,
-    pub also_deliver: bool,
+    pub greylist_also_deliver: bool,
 }
 
 impl FilterConfig {
@@ -380,13 +384,14 @@ impl FilterConfig {
         match self {
             FilterConfig::Rspamd(c) => FilterRoute {
                 drop_to: c.drop_to.clone(),
+                drop_also_deliver: c.drop_also_deliver,
                 greylist_to: c.greylist_to.clone(),
-                also_deliver: c.also_deliver,
+                greylist_also_deliver: c.greylist_also_deliver,
             },
             FilterConfig::Exec(c) => FilterRoute {
                 drop_to: c.drop_to.clone(),
-                greylist_to: vec![],
-                also_deliver: c.also_deliver,
+                drop_also_deliver: c.drop_also_deliver,
+                ..Default::default()
             },
         }
     }
