@@ -38,7 +38,10 @@ impl RspamdFilter {
             srcname.replace(['\r', '\n'], " ")
         );
         if let Some(password) = &self.config.password {
-            head.push_str(&format!("Password: {}\r\n", password.replace(['\r', '\n'], "")));
+            head.push_str(&format!(
+                "Password: {}\r\n",
+                password.replace(['\r', '\n'], "")
+            ));
         }
         head.push_str("\r\n");
         stream
@@ -115,7 +118,8 @@ mod tests {
             let (mut s, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             // drain the request (headers and body are sent separately) so closing doesn't reset the connection
-            s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
             while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
             s.write_all(response.as_bytes()).unwrap();
         });

@@ -56,8 +56,14 @@ impl MailFilter for ExecFilter {
         match status.code() {
             Some(0) if output.is_empty() => Ok(Verdict::Accept(original)),
             Some(0) => Ok(Verdict::Accept(output)),
-            Some(1) => Ok(Verdict::Drop(format!("exec filter {} rejected the mail", self.name))),
-            other => Err(format!("Filter {} failed with exit status {:?}", self.name, other)),
+            Some(1) => Ok(Verdict::Drop(format!(
+                "exec filter {} rejected the mail",
+                self.name
+            ))),
+            other => Err(format!(
+                "Filter {} failed with exit status {:?}",
+                self.name, other
+            )),
         }
     }
 }

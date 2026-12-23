@@ -6,10 +6,10 @@ mod retryagents;
 mod sources;
 mod systemd;
 
-use log::{debug, error, info};
-use signal::{trap::Trap, Signal};
-use std::time::{Duration, Instant};
 use clap::Parser;
+use log::{debug, error, info};
+use signal::{Signal, trap::Trap};
+use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 #[command(author,version, about, long_about = None)]
@@ -18,7 +18,7 @@ use clap::Parser;
 )]
 struct Cli {
     /// Path to config file
-    #[arg(short = 'c', long, value_name = "config",required=true,)]
+    #[arg(short = 'c', long, value_name = "config", required = true)]
     config: Option<String>,
     /// Path to secrets file (must have mode 0600). If omitted, systemd credentials
     /// from $CREDENTIALS_DIRECTORY are used
@@ -75,15 +75,17 @@ fn main() {
         let trap = Trap::trap(&[Signal::SIGINT, Signal::SIGTERM]);
         let stop_token = mailhub.get_stop_sender();
         debug!(target: "Imapfetch", "Starting signal observer thread");
-        std::thread::spawn(move || loop {
-            match trap.wait(Instant::now() + Duration::from_millis(50)) {
-                Some(Signal::SIGINT) | Some(Signal::SIGTERM) => {
-                    info!(target: "Imapfetch", "Received termination signal");
-                    info!(target: "Imapfetch", "Initiating shutdown");
-                    stop_token.stop();
-                    return;
+        std::thread::spawn(move || {
+            loop {
+                match trap.wait(Instant::now() + Duration::from_millis(50)) {
+                    Some(Signal::SIGINT) | Some(Signal::SIGTERM) => {
+                        info!(target: "Imapfetch", "Received termination signal");
+                        info!(target: "Imapfetch", "Initiating shutdown");
+                        stop_token.stop();
+                        return;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         });
     }
