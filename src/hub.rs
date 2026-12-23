@@ -471,8 +471,11 @@ impl MailHub {
         for name in names {
             let filter = self.filters.get(name).expect("Unknown filter");
             let route = self.filter_routes.get(name).cloned().unwrap_or_default();
+            let started = Instant::now();
+            let checked = filter.check(srcname, mail.data.clone());
+            debug!(target: "MailHub", "Filter {} checked mail {} from {} in {:?}", name, mail.hash, srcname, started.elapsed());
             let (data, reason, targets, also_deliver) =
-                match filter.check(srcname, mail.data.clone())? {
+                match checked? {
                     Verdict::Accept(data) => {
                         mail = Mail::from_rfc822(srcname.to_owned(), data);
                         continue;
