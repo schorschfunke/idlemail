@@ -880,30 +880,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "imapfetch"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "async-imap",
- "async-std",
- "clap",
- "futures",
- "futures-rustls",
- "lettre",
- "log",
- "md5",
- "pretty_env_logger",
- "rusqlite",
- "serde",
- "serde_derive",
- "serde_json",
- "signal",
- "tempfile",
- "test-case",
- "webpki-roots",
-]
-
-[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -931,6 +907,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ccf963d57074747b455398a1763d174da80bcaba6f51e3671a82252b531a68b"
 dependencies = [
  "nom",
+]
+
+[[package]]
+name = "imapfetch"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "async-imap",
+ "async-std",
+ "clap",
+ "futures",
+ "futures-rustls",
+ "lettre",
+ "log",
+ "md5",
+ "pretty_env_logger",
+ "rusqlite",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "signal",
+ "tempfile",
+ "test-case",
+ "webpki-roots",
 ]
 
 [[package]]

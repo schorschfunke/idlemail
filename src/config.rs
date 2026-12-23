@@ -112,16 +112,16 @@ impl ConfigContainer {
             }
         }
         for filter in self.filters.values_mut() {
-            if let FilterConfig::Rspamd(c) = filter {
-                if let Some(r) = &c.password_ref {
-                    c.password = Some(
-                        secrets
-                            .passwords
-                            .get(r.as_str())
-                            .ok_or_else(|| format!("Unknown password reference: {}", r))?
-                            .clone(),
-                    );
-                }
+            if let FilterConfig::Rspamd(c) = filter
+                && let Some(r) = &c.password_ref
+            {
+                c.password = Some(
+                    secrets
+                        .passwords
+                        .get(r.as_str())
+                        .ok_or_else(|| format!("Unknown password reference: {}", r))?
+                        .clone(),
+                );
             }
         }
         for dst in self.destinations.values_mut() {
