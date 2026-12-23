@@ -134,7 +134,8 @@ mod tests {
                 drop_actions: vec!["reject".into()],
                 drop_to: vec![],
                 greylist_to: vec![],
-                also_deliver: false,
+                drop_also_deliver: false,
+                greylist_also_deliver: false,
             },
         )
     }
