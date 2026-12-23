@@ -394,6 +394,8 @@ pub struct MailHub {
     filters: HashMap<String, Box<dyn MailFilter>>,
     filter_mappings: HashMap<String, Vec<String>>,
     filter_routes: HashMap<String, FilterRoute>,
+    /// Failed filter attempts per (source, filter, mail hash)
+    filter_failures: std::sync::Mutex<HashMap<(String, String, String), u32>>,
     hubchannel: HubChannel,
 }
 impl MailHub {
@@ -462,7 +464,40 @@ impl MailHub {
                 .iter()
                 .map(|(name, cfg)| (name.clone(), cfg.route()))
                 .collect(),
+            filter_failures: std::sync::Mutex::new(HashMap::new()),
             hubchannel,
+        }
+    }
+
+    /// Returns `Ok(None)` when the filter failed `max_attempts` times and must be skipped.
+    fn check_with_limit(
+        &self,
+        filter: &dyn MailFilter,
+        name: &str,
+        route: &FilterRoute,
+        mail: &Mail,
+    ) -> Result<Option<Verdict>, String> {
+        let key = (mail.from_src.clone(), name.to_owned(), mail.hash.clone());
+        match filter.check(&mail.from_src, mail.data.clone()) {
+            Ok(v) => {
+                self.filter_failures.lock().unwrap().remove(&key);
+                Ok(Some(v))
+            }
+            Err(e) => {
+                let Some(max) = route.max_attempts else {
+                    return Err(e);
+                };
+                let mut failures = self.filter_failures.lock().unwrap();
+                let count = failures.entry(key.clone()).or_insert(0);
+                *count += 1;
+                if *count >= max {
+                    failures.remove(&key);
+                    warn!(target: "MailHub", "Filter {} failed {} times ({}); delivering mail from {} unfiltered", name, max, e, mail.from_src);
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
         }
     }
 
@@ -476,7 +511,10 @@ impl MailHub {
             let filter = self.filters.get(name).expect("Unknown filter");
             let route = self.filter_routes.get(name).cloned().unwrap_or_default();
             let (data, reason, targets, also_deliver) =
-                match filter.check(srcname, mail.data.clone())? {
+                match match self.check_with_limit(filter.as_ref(), name, &route, &mail)? {
+                    None => continue,
+                    Some(verdict) => verdict,
+                } {
                     Verdict::Accept(data) => {
                         mail = Mail::from_rfc822(srcname.to_owned(), data);
                         continue;

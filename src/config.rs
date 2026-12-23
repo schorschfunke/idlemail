@@ -369,6 +369,10 @@ pub struct RspamdFilterConfig {
     /// Also deliver dropped mails (see `drop_to`) to the source's regular destinations
     #[serde(default)]
     pub drop_also_deliver: bool,
+    /// After this many failed attempts the filter is skipped and the mail is delivered
+    /// to the source's regular destinations; unset retries indefinitely
+    #[serde(default)]
+    pub max_attempts: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -383,10 +387,14 @@ pub struct ExecFilterConfig {
     /// Also deliver dropped mails (see `drop_to`) to the source's regular destinations
     #[serde(default)]
     pub drop_also_deliver: bool,
+    /// See `RspamdFilterConfig::max_attempts`
+    #[serde(default)]
+    pub max_attempts: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct FilterRoute {
+    pub max_attempts: Option<u32>,
     pub drop_to: Vec<String>,
     pub drop_also_deliver: bool,
     pub greylist_to: Vec<String>,
@@ -401,10 +409,12 @@ impl FilterConfig {
                 drop_also_deliver: c.drop_also_deliver,
                 greylist_to: c.greylist_to.clone(),
                 greylist_also_deliver: c.greylist_also_deliver,
+                max_attempts: c.max_attempts,
             },
             FilterConfig::Exec(c) => FilterRoute {
                 drop_to: c.drop_to.clone(),
                 drop_also_deliver: c.drop_also_deliver,
+                max_attempts: c.max_attempts,
                 ..Default::default()
             },
         }
