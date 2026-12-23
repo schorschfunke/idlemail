@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use async_std::{channel as async_mpsc, future::timeout as await_timeout, task};
-use log::{info, warn};
+use log::{debug, info, warn};
 use mpsc::RecvError;
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
@@ -298,6 +298,9 @@ impl HubSourceChannel {
     }
     pub fn notify_new_mail(&self, mail: Mail) -> Result<(), String> {
         let (persisted, receiver) = mpsc::sync_channel(0);
+        let started = Instant::now();
+        let hash = mail.hash.clone();
+        debug!(target: "MailHub", "Source {} submitting mail {} to hub", self.name, hash);
         self.sender
             .send(HubMessage::NewMail {
                 srcname: self.name.clone(),
@@ -305,9 +308,15 @@ impl HubSourceChannel {
                 persisted,
             })
             .map_err(|e| format!("Failed to submit mail to hub: {}", e))?;
-        receiver
+        let result = receiver
             .recv_timeout(Duration::from_secs(2))
-            .map_err(|e| format!("Hub did not persist/accept mail: {}", e))?
+            .map_err(|e| format!("Hub did not persist/accept mail: {}", e));
+        debug!(
+            target: "MailHub",
+            "Source {} submission of mail {} finished after {:?}: {:?}",
+            self.name, hash, started.elapsed(), result
+        );
+        result?
     }
 }
 
@@ -539,10 +548,14 @@ impl MailHub {
                     Ok(Filtered::Dropped) => Ok(()),
                     Err(e) => Err(e),
                 };
-                let _ = persisted.send(result);
+                debug!(target: "MailHub", "Mail from source {} handled by hub: {:?}", srcname, result);
+                if persisted.send(result).is_err() {
+                    // source stopped waiting (timeout): mail may be queued but the source will keep it on the server
+                    warn!(target: "MailHub", "Source {} no longer waiting for persist confirmation; mail may be queued yet remain on the server", srcname);
+                }
             }
             HubMessage::SendingMailFailed { dstname, mail } => {
-                info!(target: "MailHub", "Queueing failed mail for retransmission");
+                info!(target: "MailHub", "Queueing failed mail {} for retransmission (queue id {:?})", mail.hash, mail.queue_id);
                 if let Some(id) = mail.queue_id {
                     self.hubchannel
                         .update_queued_mail(id, QueuedMailOutcome::Retry);
@@ -551,12 +564,14 @@ impl MailHub {
                 }
             }
             HubMessage::SendingMailSucceeded { mail } => {
+                debug!(target: "MailHub", "Mail {} sent successfully (queue id {:?})", mail.hash, mail.queue_id);
                 if let Some(id) = mail.queue_id {
                     self.hubchannel
                         .update_queued_mail(id, QueuedMailOutcome::Delivered);
                 }
             }
             HubMessage::SendingMailPermanentlyFailed { mail } => {
+                debug!(target: "MailHub", "Mail {} permanently failed (queue id {:?})", mail.hash, mail.queue_id);
                 if let Some(id) = mail.queue_id {
                     self.hubchannel
                         .update_queued_mail(id, QueuedMailOutcome::PermanentlyFailed);
