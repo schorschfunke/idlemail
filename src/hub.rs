@@ -84,6 +84,63 @@ pub enum HubMessage {
 /// The hub runs filters (e.g. rspamd, default timeout 30s) before persisting, so this must exceed those.
 const SQLITE_PERSIST_TIMEOUT: Duration = Duration::from_secs(15);
 const HUB_PERSIST_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a delivered Message-ID is remembered to suppress duplicates from other sources
+const DEDUP_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Extracts the Message-ID header value (unfolded) from the header section of a mail.
+fn message_id(data: &[u8]) -> Option<String> {
+    let mut found: Option<String> = None;
+    for line in data.split(|&b| b == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = found.as_mut() {
+            if line.starts_with([' ', '\t']) {
+                value.push_str(line.trim());
+                continue;
+            }
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("message-id")
+        {
+            found = Some(value.trim().to_owned());
+        }
+    }
+    found.filter(|id| !id.is_empty())
+}
+
+/// Remembers which Message-ID was queued for which destination, so the same mail arriving
+/// through several sources (e.g. one filtered, one not) is only delivered once per destination.
+#[derive(Default)]
+struct DeliveryDedup {
+    seen: HashMap<(String, String), Instant>,
+}
+impl DeliveryDedup {
+    /// Returns the destinations that did not receive this mail yet, and remembers them.
+    fn claim(&mut self, data: &[u8], dstnames: Vec<String>) -> Vec<String> {
+        let Some(id) = message_id(data) else {
+            return dstnames;
+        };
+        let now = Instant::now();
+        self.seen
+            .retain(|_, at| now.duration_since(*at) < DEDUP_TTL);
+        dstnames
+            .into_iter()
+            .filter(|dst| self.seen.insert((id.clone(), dst.clone()), now).is_none())
+            .collect()
+    }
+    /// Forgets a claim, if queueing the mail failed and the source will deliver it again.
+    fn release(&mut self, data: &[u8], dstnames: &[String]) {
+        if let Some(id) = message_id(data) {
+            for dst in dstnames {
+                self.seen.remove(&(id.clone(), dst.clone()));
+            }
+        }
+    }
+}
 
 pub struct HubChannel {
     sender: mpsc::Sender<HubMessage>,
@@ -396,6 +453,7 @@ pub struct MailHub {
     filter_routes: HashMap<String, FilterRoute>,
     /// Failed filter attempts per (source, filter, mail hash)
     filter_failures: std::sync::Mutex<HashMap<(String, String, String), u32>>,
+    dedup: std::sync::Mutex<DeliveryDedup>,
     hubchannel: HubChannel,
 }
 impl MailHub {
@@ -465,6 +523,7 @@ impl MailHub {
                 .map(|(name, cfg)| (name.clone(), cfg.route()))
                 .collect(),
             filter_failures: std::sync::Mutex::new(HashMap::new()),
+            dedup: std::sync::Mutex::new(DeliveryDedup::default()),
             hubchannel,
         }
     }
@@ -565,6 +624,32 @@ impl MailHub {
         Ok(Filtered::Deliver(mail))
     }
 
+    /// Queues the mail for the destinations that did not get a mail with the same Message-ID yet.
+    fn queue_deduplicated(
+        &self,
+        srcname: &str,
+        dstlist: Vec<String>,
+        mail: Mail,
+    ) -> Result<(), String> {
+        let claimed = self
+            .dedup
+            .lock()
+            .unwrap()
+            .claim(&mail.data, dstlist.clone());
+        if claimed.len() < dstlist.len() {
+            info!(target: "MailHub", "Mail from source {} already delivered to {} destination(s) (same Message-ID)", srcname, dstlist.len() - claimed.len());
+        }
+        if claimed.is_empty() {
+            return Ok(());
+        }
+        let data = mail.data.clone();
+        let result = self.hubchannel.queue_new_mail(claimed.clone(), mail);
+        if result.is_err() {
+            self.dedup.lock().unwrap().release(&data, &claimed);
+        }
+        result
+    }
+
     fn handle_message(&self, msg: HubMessage) -> bool {
         match msg {
             HubMessage::Shutdown => {
@@ -588,10 +673,10 @@ impl MailHub {
                 let result = match self.apply_filters(&srcname, mail) {
                     Ok(Filtered::Deliver(mail)) => {
                         let dstlist = self.mappings.get(&srcname).cloned().unwrap_or_default();
-                        self.hubchannel.queue_new_mail(dstlist, mail)
+                        self.queue_deduplicated(&srcname, dstlist, mail)
                     }
                     Ok(Filtered::Redirect(mail, dstlist)) => {
-                        self.hubchannel.queue_new_mail(dstlist, mail)
+                        self.queue_deduplicated(&srcname, dstlist, mail)
                     }
                     // dropped by a filter: report success so the source treats it as handled
                     Ok(Filtered::Dropped) => Ok(()),
@@ -750,5 +835,36 @@ impl MailHub {
 
     pub fn get_stop_sender(&self) -> HubStopSender {
         self.hubchannel.get_stop_channel()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_id_is_read_from_headers_only() {
+        let mail = b"Subject: x\r\nmessage-id:\r\n <a@b>\r\n\r\nMessage-ID: <body@x>\r\n";
+        assert_eq!(message_id(mail).as_deref(), Some("<a@b>"));
+        assert_eq!(message_id(b"Subject: x\r\n\r\nMessage-ID: <b@x>"), None);
+    }
+
+    #[test]
+    fn same_message_id_is_delivered_once_per_destination() {
+        let mut dedup = DeliveryDedup::default();
+        let mail = b"Message-ID: <1@x>\r\n\r\nbody";
+        assert_eq!(dedup.claim(mail, vec!["a".into()]), vec!["a".to_string()]);
+        assert!(dedup.claim(mail, vec!["a".into()]).is_empty());
+        assert_eq!(
+            dedup.claim(mail, vec!["a".into(), "b".into()]),
+            vec!["b".to_string()]
+        );
+        dedup.release(mail, &["a".to_string()]);
+        assert_eq!(dedup.claim(mail, vec!["a".into()]), vec!["a".to_string()]);
+        // mails without Message-ID are never suppressed
+        assert_eq!(
+            dedup.claim(b"Subject: x\r\n\r\n", vec!["a".into()]).len(),
+            1
+        );
     }
 }
