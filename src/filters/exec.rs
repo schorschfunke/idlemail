@@ -81,6 +81,7 @@ mod tests {
                 environment: None,
                 drop_to: vec![],
                 drop_also_deliver: false,
+                max_attempts: None,
             },
         )
         .check("src", b"mail".to_vec())
