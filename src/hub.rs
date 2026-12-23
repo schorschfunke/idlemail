@@ -867,4 +867,111 @@ mod tests {
             1
         );
     }
+
+    /// Runs a hub with one test source (single mail) until `done` holds, then shuts it down.
+    /// Returns the retry database path's directory for further inspection.
+    fn run_workflow(config: serde_json::Value, done: impl Fn() -> bool) -> (bool, Option<i64>) {
+        let config: ConfigContainer = serde_json::from_value(config).unwrap();
+        let db_path = config.retryagent.path.clone();
+        let (tx, rx) = mpsc::channel();
+        let runner = std::thread::spawn(move || {
+            let mut hub = MailHub::from_config(&config);
+            tx.send(hub.get_stop_sender()).unwrap();
+            hub.run();
+        });
+        let stop = rx.recv().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let ok = done();
+        stop.stop();
+        runner.join().unwrap();
+        let rows = rusqlite::Connection::open(db_path)
+            .and_then(|c| c.query_row("SELECT COUNT(*) FROM retry_mails", [], |r| r.get(0)))
+            .ok();
+        (ok, rows)
+    }
+
+    fn sink(dir: &std::path::Path, name: &str, fail_first: bool) -> serde_json::Value {
+        let out = dir.join(name);
+        let marker = dir.join(format!("{}.attempted", name));
+        let script = if fail_first {
+            format!(
+                "if [ -e {m} ]; then cat >> {o}; else touch {m}; exit 1; fi",
+                m = marker.display(),
+                o = out.display()
+            )
+        } else {
+            format!("cat >> {}", out.display())
+        };
+        serde_json::json!({"type": "exec", "executable": "/bin/sh", "arguments": ["-c", script]})
+    }
+
+    fn base_config(dir: &std::path::Path, fail_first: bool) -> serde_json::Value {
+        serde_json::json!({
+            "destinations": {
+                "main": sink(dir, "main", fail_first),
+                "spam": sink(dir, "spam", false)
+            },
+            "sources": {"src": {"type": "test", "delay": 0, "interval": 3600}},
+            "retryagent": {"delay": 1, "path": dir.join("retry.sqlite")},
+            "mappings": {"src": ["main"]}
+        })
+    }
+
+    fn delivered(dir: &std::path::Path, name: &str) -> bool {
+        std::fs::read_to_string(dir.join(name)).is_ok_and(|s| s.contains("Subject: Test Email"))
+    }
+
+    fn filter(script: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "exec", "executable": "/bin/sh", "arguments": ["-c", script],
+            "drop_to": ["spam"]
+        })
+    }
+
+    #[test]
+    fn mail_without_filter_is_delivered_and_removed_from_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ok, rows) = run_workflow(base_config(dir.path(), false), || {
+            delivered(dir.path(), "main")
+        });
+        assert!(ok);
+        assert_eq!(rows, Some(0));
+    }
+
+    #[test]
+    fn accepted_mail_passes_filter_to_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = base_config(dir.path(), false);
+        config["filters"] = serde_json::json!({"f": filter("cat >/dev/null")});
+        config["filter_mappings"] = serde_json::json!({"src": ["f"]});
+        let (ok, rows) = run_workflow(config, || delivered(dir.path(), "main"));
+        assert!(ok);
+        assert!(!delivered(dir.path(), "spam"));
+        assert_eq!(rows, Some(0));
+    }
+
+    #[test]
+    fn spam_is_redirected_to_drop_target_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = base_config(dir.path(), false);
+        config["filters"] = serde_json::json!({"f": filter("cat >/dev/null; exit 1")});
+        config["filter_mappings"] = serde_json::json!({"src": ["f"]});
+        let (ok, rows) = run_workflow(config, || delivered(dir.path(), "spam"));
+        assert!(ok);
+        assert!(!delivered(dir.path(), "main"));
+        assert_eq!(rows, Some(0));
+    }
+
+    #[test]
+    fn failed_delivery_is_retried_until_it_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ok, rows) = run_workflow(base_config(dir.path(), true), || {
+            delivered(dir.path(), "main")
+        });
+        assert!(ok);
+        assert_eq!(rows, Some(0));
+    }
 }

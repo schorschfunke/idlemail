@@ -49,7 +49,9 @@ impl TestSource {
 }
 impl MailAgent for TestSource {
     fn join(&mut self) {
-        if let Some((_, handle)) = self.worker.take() {
+        if let Some((stop_tx, handle)) = self.worker.take() {
+            // dropping the sender wakes the worker instead of waiting out the interval
+            drop(stop_tx);
             let _ = handle.join();
         }
     }
