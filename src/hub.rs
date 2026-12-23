@@ -79,6 +79,11 @@ pub enum HubMessage {
     /// Message sent by the RetryAgent to confirm successfull suspension
     RetryAgentSuspended,
 }
+/// The source must wait longer than the hub waits for SQLite, otherwise the source gives up
+/// on mails that are (or are about to be) stored, leaving them on the IMAP server as well.
+const SQLITE_PERSIST_TIMEOUT: Duration = Duration::from_secs(15);
+const HUB_PERSIST_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct HubChannel {
     sender: mpsc::Sender<HubMessage>,
     recv: mpsc::Receiver<HubMessage>,
@@ -148,9 +153,14 @@ impl HubChannel {
                 persisted,
             })
             .map_err(|e| format!("Failed to queue mail in SQLite: {}", e))?;
-        receiver
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|e| format!("Timed out waiting for SQLite queue: {}", e))?
+        let started = Instant::now();
+        let result = receiver
+            .recv_timeout(SQLITE_PERSIST_TIMEOUT)
+            .map_err(|e| format!("Timed out waiting for SQLite queue: {}", e));
+        if started.elapsed() > Duration::from_secs(1) {
+            warn!(target: "HubChannel", "SQLite queue took {:?} to persist a mail", started.elapsed());
+        }
+        result?
     }
 
     fn update_queued_mail(&self, id: i64, outcome: QueuedMailOutcome) {
@@ -306,7 +316,7 @@ impl HubSourceChannel {
             })
             .map_err(|e| format!("Failed to submit mail to hub: {}", e))?;
         receiver
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(HUB_PERSIST_TIMEOUT)
             .map_err(|e| format!("Hub did not persist/accept mail: {}", e))?
     }
 }
