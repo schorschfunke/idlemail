@@ -1,7 +1,7 @@
-use crate::systemd;
+use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
 use crate::config::FilterRoute;
 use crate::filters::{self, MailFilter, Verdict};
-use super::config::{ConfigContainer, DestinationConfig, SourceConfig};
+use crate::systemd;
 use crate::{
     destinations::{
         MailDestination, exec::ExecDestination, smtp::SmtpDestination, testdst::TestDestination,
@@ -440,8 +440,10 @@ impl MailHub {
             source_agents.insert(srcname.clone(), source_agent);
         }
 
-        let retryagent: Box<dyn MailRetryAgent> =
-            Box::new(SQLiteRetryAgent::new(&config.retryagent, config.db_key.clone()));
+        let retryagent: Box<dyn MailRetryAgent> = Box::new(SQLiteRetryAgent::new(
+            &config.retryagent,
+            config.db_key.clone(),
+        ));
 
         Self {
             destination_agents,
