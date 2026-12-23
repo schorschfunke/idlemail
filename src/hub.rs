@@ -512,7 +512,14 @@ impl MailHub {
             let route = self.filter_routes.get(name).cloned().unwrap_or_default();
             let (data, reason, targets, also_deliver) =
                 match match self.check_with_limit(filter.as_ref(), name, &route, &mail)? {
-                    None => continue,
+                    None => {
+                        // header is prepended so downstream sees the mail was not filtered
+                        let mut data =
+                            format!("X-Imapfetch-Filter-Skipped: {}\r\n", name).into_bytes();
+                        data.extend_from_slice(&mail.data);
+                        mail = Mail::from_rfc822(srcname.to_owned(), data);
+                        continue;
+                    }
                     Some(verdict) => verdict,
                 } {
                     Verdict::Accept(data) => {
