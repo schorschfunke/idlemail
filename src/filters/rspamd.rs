@@ -140,6 +140,7 @@ mod tests {
                 greylist_to: vec![],
                 drop_also_deliver: false,
                 greylist_also_deliver: false,
+                max_attempts: None,
             },
         )
     }
