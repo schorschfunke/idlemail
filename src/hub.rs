@@ -462,25 +462,36 @@ impl MailHub {
         for name in names {
             let filter = self.filters.get(name).expect("Unknown filter");
             let route = self.filter_routes.get(name).cloned().unwrap_or_default();
-            let (data, reason, targets) = match filter.check(srcname, mail.data.clone())? {
-                Verdict::Accept(data) => {
-                    mail = Mail::from_rfc822(srcname.to_owned(), data);
-                    continue;
-                }
-                Verdict::Greylist(data) if route.greylist_to.is_empty() => {
-                    // no greylist target configured: deliver normally (tagged)
-                    mail = Mail::from_rfc822(srcname.to_owned(), data);
-                    continue;
-                }
-                Verdict::Greylist(data) => (data, "greylisted".to_owned(), route.greylist_to),
-                Verdict::Drop(reason) => (mail.data.clone(), reason, route.drop_to),
-            };
+            let (data, reason, targets, also_deliver) =
+                match filter.check(srcname, mail.data.clone())? {
+                    Verdict::Accept(data) => {
+                        mail = Mail::from_rfc822(srcname.to_owned(), data);
+                        continue;
+                    }
+                    Verdict::Greylist(data) if route.greylist_to.is_empty() => {
+                        // no greylist target configured: deliver normally (tagged)
+                        mail = Mail::from_rfc822(srcname.to_owned(), data);
+                        continue;
+                    }
+                    Verdict::Greylist(data) => (
+                        data,
+                        "greylisted".to_owned(),
+                        route.greylist_to,
+                        route.greylist_also_deliver,
+                    ),
+                    Verdict::Drop(reason) => (
+                        mail.data.clone(),
+                        reason,
+                        route.drop_to,
+                        route.drop_also_deliver,
+                    ),
+                };
             if targets.is_empty() {
                 info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
                 return Ok(Filtered::Dropped);
             }
             let mut dstlist = targets;
-            if route.also_deliver {
+            if also_deliver {
                 for dst in self.mappings.get(srcname).into_iter().flatten() {
                     if !dstlist.contains(dst) {
                         dstlist.push(dst.clone());
