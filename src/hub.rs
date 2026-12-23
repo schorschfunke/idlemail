@@ -81,8 +81,9 @@ pub enum HubMessage {
 }
 /// The source must wait longer than the hub waits for SQLite, otherwise the source gives up
 /// on mails that are (or are about to be) stored, leaving them on the IMAP server as well.
+/// The hub runs filters (e.g. rspamd, default timeout 30s) before persisting, so this must exceed those.
 const SQLITE_PERSIST_TIMEOUT: Duration = Duration::from_secs(15);
-const HUB_PERSIST_TIMEOUT: Duration = Duration::from_secs(30);
+const HUB_PERSIST_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct HubChannel {
     sender: mpsc::Sender<HubMessage>,
