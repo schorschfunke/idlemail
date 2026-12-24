@@ -60,7 +60,8 @@
 			"server": "127.0.0.1",
 			"port": 11333,
 			"drop_actions": [ "reject" ],
-			"drop_to": [ "execdst" ]
+			"drop_to": [ "execdst" ],
+  "drop_also": true
 		}
 	},
 	"filter_mappings": {
@@ -68,6 +69,8 @@
 	},
 	"retryagent": {
 		"delay": 60,
-		"path": "/tmp/imapfetch_retryagent.sqlite"
+		"path": "/tmp/imapfetch_retryagent.sqlite",
+  "logging": true
+
 	}
 }
