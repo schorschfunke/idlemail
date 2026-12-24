@@ -6,7 +6,7 @@ use crate::{
     config::ImapIdleSourceConfig,
     hub::{HubSourceChannel, Mail, MailAgent},
 };
-use async_std::task;
+use async_std::{future::timeout, task};
 use futures::{future::FutureExt, pin_mut, select};
 use log::{debug, error, info, trace, warn};
 use std::{thread, time::Duration};
@@ -145,9 +145,7 @@ impl MailSource for ImapIdleSource {
                         target: &log_target,
                         "Entering IMAP IDLE to wait for server notification"
                     );
-                    match task::block_on(
-                        con.run(|sess| task::block_on(sess.select(config.path.clone()))),
-                    ) {
+                    match task::block_on(con.select(&config.path)) {
                         Ok(_) => {}
                         Err(e) => {
                             error!(
@@ -185,8 +183,11 @@ impl MailSource for ImapIdleSource {
                     let (idle_future, _stopsrc) =
                         idle_handle.wait_with_timeout(Duration::from_secs(config.renewinterval));
 
+                    // async-imap resets its timeout on every server response (including "* OK Still here"
+                    // keepalives), so the renew interval has to be enforced here
+                    let idle_future =
+                        timeout(Duration::from_secs(config.renewinterval), idle_future).fuse();
                     // await either a wake-up from the IMAP server, or a request to shutdown
-                    let idle_future = idle_future.fuse();
                     pin_mut!(idle_future);
                     let should_exit = task::block_on(async {
                         select! {

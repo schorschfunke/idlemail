@@ -1,7 +1,8 @@
 use crate::config::AuthMethod;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use async_imap::types::{NameAttribute, Seq};
 use async_std::{
+    future::timeout,
     net::TcpStream,
     sync::{Mutex, MutexGuard},
     task,
@@ -12,7 +13,12 @@ use futures_rustls::{
     client::TlsStream,
     rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
-use std::{collections::VecDeque, sync::Arc, time::Duration, vec};
+use std::{collections::VecDeque, future::Future, sync::Arc, time::Duration, vec};
+
+/// Limit for connecting, TLS handshake, greeting and login. A silently dead peer would otherwise block forever.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Limit for a single IMAP operation (scan, fetch, acknowledge, ...)
+const OP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Exponential backoff for reconnect attempts
 pub struct Backoff {
@@ -57,11 +63,6 @@ impl<'a> SessionHandle<'a> {
     pub fn take(&mut self) -> Option<ImapSession> {
         self.session.take()
     }
-    pub fn replace(&mut self, session: Option<ImapSession>) -> Option<ImapSession> {
-        let prev = self.session.take();
-        *self.session = session;
-        prev
-    }
 }
 
 pub trait MailPath {
@@ -92,8 +93,12 @@ impl ImapConnection {
         }
     }
     fn client(&self) -> Result<ImapClient> {
-        let tcp = task::block_on(TcpStream::connect((self.server.as_str(), self.port)))
-            .context("Failed to connect to IMAP server.")?;
+        let tcp = task::block_on(timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect((self.server.as_str(), self.port)),
+        ))
+        .map_err(|_| anyhow!("Timed out connecting to IMAP server."))?
+        .context("Failed to connect to IMAP server.")?;
         let root_store = RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
@@ -106,10 +111,12 @@ impl ImapConnection {
         let tls = TlsConnector::from(Arc::new(config));
         let server_name =
             ServerName::try_from(self.server.clone()).context("Invalid IMAP server name.")?;
-        let tls_stream = task::block_on(tls.connect(server_name, tcp))
+        let tls_stream = task::block_on(timeout(CONNECT_TIMEOUT, tls.connect(server_name, tcp)))
+            .map_err(|_| anyhow!("Timed out during TLS handshake with IMAP server."))?
             .context("Failed to establish TLS for IMAP server.")?;
         let mut client = async_imap::Client::new(tls_stream);
-        task::block_on(client.read_response())
+        task::block_on(timeout(CONNECT_TIMEOUT, client.read_response()))
+            .map_err(|_| anyhow!("Timed out waiting for the IMAP server greeting."))?
             .context("Failed to read the IMAP server greeting.")?;
         Ok(client)
     }
@@ -118,7 +125,8 @@ impl ImapConnection {
             let client = self.client()?;
             let session = match self.auth.clone() {
                 AuthMethod::Login { user, password, .. } => {
-                    task::block_on(client.login(user, password))
+                    task::block_on(timeout(CONNECT_TIMEOUT, client.login(user, password)))
+                        .map_err(|_| anyhow!("Timed out logging in to the IMAP server."))?
                 }
                 _ => {
                     //TODO: implement
@@ -138,53 +146,71 @@ impl ImapConnection {
             .take()
             .ok_or_else(|| anyhow!("Failed to take IMAP session"))
     }
-    pub async fn run<F, R>(&self, runfn: F) -> Result<R>
-    where
-        F: Fn(&mut ImapSession) -> ImapResult<R>,
-    {
+    /// Runs an operation with a time limit. On timeout the session is dropped, because the
+    /// protocol state of an interrupted command is unknown and the peer may be dead.
+    async fn guarded<T>(&self, what: &str, op: impl Future<Output = Result<T>>) -> Result<T> {
+        match timeout(OP_TIMEOUT, op).await {
+            Ok(result) => result,
+            Err(_) => {
+                self.session.lock().await.take();
+                bail!("IMAP operation timed out: {}", what)
+            }
+        }
+    }
+
+    /// Selects a mailbox, reconnecting if the cached session turns out to be unusable
+    pub async fn select(&self, mailbox_name: &str) -> Result<()> {
         let mut retry = 0;
         loop {
-            let mut session_handle = self.session().await?;
-            let run_result = runfn(session_handle.get());
-            match run_result {
-                Ok(result) => return Ok(result),
-                Err(async_imap::error::Error::ConnectionLost) => {
-                    // Throw away currently cached session
-                    let _ = session_handle.replace(None);
-                }
+            let result = self
+                .guarded("select mailbox", async {
+                    let mut session_handle = self.session().await?;
+                    session_handle.get().select(mailbox_name).await?;
+                    Ok(())
+                })
+                .await;
+            match result {
+                Ok(()) => return Ok(()),
                 Err(e) => {
+                    self.session.lock().await.take();
                     retry += 1;
                     if retry >= 3 {
-                        Err(e).context("IMAP request failed")? // other errors are directly returned
+                        return Err(e).context("IMAP request failed");
                     }
                 }
-            };
+            }
         }
     }
 
     async fn recursive_mailbox_list(&self) -> Result<Vec<async_imap::types::Name>> {
-        let mut session_handle = self.session().await?;
-        let result: Vec<ImapResult<_>> = session_handle
-            .get()
-            .list(None, Some("*"))
-            .await
-            .context("Failed to acquire recursive list of mailboxes")?
-            .collect::<_>()
-            .await;
-        // fail if any single item in the stream failed
-        let result: ImapResult<Vec<_>> = result.into_iter().collect();
-        Ok(result?)
+        self.guarded("list mailboxes", async {
+            let mut session_handle = self.session().await?;
+            let result: Vec<ImapResult<_>> = session_handle
+                .get()
+                .list(None, Some("*"))
+                .await
+                .context("Failed to acquire recursive list of mailboxes")?
+                .collect::<_>()
+                .await;
+            // fail if any single item in the stream failed
+            let result: ImapResult<Vec<_>> = result.into_iter().collect();
+            Ok(result?)
+        })
+        .await
     }
 
     async fn fetch_mail(&self, message_id: String) -> Result<async_imap::types::Fetch> {
-        let mut session_borrow = self.session().await?;
-        let session_borrow = session_borrow.get();
-        let mut message_stream = session_borrow.fetch(&message_id, "BODY.PEEK[]").await?;
-        if let Some(message) = message_stream.next().await {
-            Ok(message?)
-        } else {
-            Err(anyhow!("Failed to fetch message: {}", message_id))
-        }
+        self.guarded("fetch message", async {
+            let mut session_borrow = self.session().await?;
+            let session_borrow = session_borrow.get();
+            let mut message_stream = session_borrow.fetch(&message_id, "BODY.PEEK[]").await?;
+            if let Some(message) = message_stream.next().await {
+                Ok(message?)
+            } else {
+                Err(anyhow!("Failed to fetch message: {}", message_id))
+            }
+        })
+        .await
     }
 
     pub async fn acknowledge_mails(&self, message_ids: &[Seq], delete: bool) -> Result<()> {
@@ -204,32 +230,35 @@ impl ImapConnection {
         } else {
             "+FLAGS (\\Seen)"
         };
-        let flag_result: Vec<ImapResult<_>> = self
-            .session()
-            .await?
-            .get()
-            .store(id_list, flag)
-            .await
-            .context("Failed to acknowledge mails on the IMAP server")?
-            .collect()
-            .await;
-        let flag_result: ImapResult<Vec<_>> = flag_result.into_iter().collect();
-
-        flag_result?;
-        if delete {
-            let expunge_result: Vec<ImapResult<_>> = self
+        self.guarded("acknowledge mails", async {
+            let flag_result: Vec<ImapResult<_>> = self
                 .session()
                 .await?
                 .get()
-                .expunge()
+                .store(id_list, flag)
                 .await
-                .context("Failed to delete messages marked for deletion")?
+                .context("Failed to acknowledge mails on the IMAP server")?
                 .collect()
                 .await;
-            let expunge_result: ImapResult<Vec<_>> = expunge_result.into_iter().collect();
-            expunge_result?;
-        }
-        Ok(())
+            let flag_result: ImapResult<Vec<_>> = flag_result.into_iter().collect();
+
+            flag_result?;
+            if delete {
+                let expunge_result: Vec<ImapResult<_>> = self
+                    .session()
+                    .await?
+                    .get()
+                    .expunge()
+                    .await
+                    .context("Failed to delete messages marked for deletion")?
+                    .collect()
+                    .await;
+                let expunge_result: ImapResult<Vec<_>> = expunge_result.into_iter().collect();
+                expunge_result?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub fn iter_mailboxes_recursive(
@@ -255,14 +284,26 @@ impl ImapConnection {
 
     pub async fn iter_unseen_by_name(&self, mailbox_name: &str) -> Result<UnseenMailIterator<'_>> {
         // select new mailbox and get a list of new/unseen messages
-        let unread_mails: Vec<_> = self
-            .run(|sess| {
-                task::block_on(sess.select(mailbox_name))?;
-                task::block_on(sess.search("UNDELETED UNSEEN"))
-            })
-            .await?
-            .into_iter()
-            .collect();
+        let mut retry = 0;
+        let unread_mails: Vec<_> = loop {
+            let result = self
+                .guarded("scan mailbox", async {
+                    let mut session_handle = self.session().await?;
+                    session_handle.get().select(mailbox_name).await?;
+                    Ok(session_handle.get().search("UNDELETED UNSEEN").await?)
+                })
+                .await;
+            match result {
+                Ok(ids) => break ids.into_iter().collect(),
+                Err(e) => {
+                    self.session.lock().await.take();
+                    retry += 1;
+                    if retry >= 3 {
+                        return Err(e).context("IMAP request failed");
+                    }
+                }
+            }
+        };
         Ok(UnseenMailIterator {
             con: self,
             unread_mails: VecDeque::from(unread_mails),
@@ -271,15 +312,19 @@ impl ImapConnection {
 
     pub async fn idle(&mut self) -> Result<ImapIdleHandle> {
         let mut idle_handle = self.take_session().await?.idle();
-        task::block_on(idle_handle.init())
+        // the session is already taken out of the cache, so a timeout only abandons this handle
+        timeout(OP_TIMEOUT, idle_handle.init())
+            .await
+            .map_err(|_| anyhow!("Timed out initializing IDLE session with IMAP server"))?
             .context("Failed to initialize IDLE session with IMAP server")?;
         Ok(idle_handle)
     }
 }
 impl Drop for ImapConnection {
     fn drop(&mut self) {
-        if let Ok(session) = &mut task::block_on(self.take_session()) {
-            let _ = task::block_on(session.logout());
+        if let Some(session) = self.session.get_mut().take() {
+            let mut session = session;
+            let _ = task::block_on(timeout(CONNECT_TIMEOUT, session.logout()));
         }
     }
 }
