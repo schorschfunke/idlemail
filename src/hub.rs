@@ -446,6 +446,7 @@ pub struct MailHub {
     destination_agents: HashMap<String, Box<dyn MailDestination>>,
     source_agents: HashMap<String, Box<dyn MailSource>>,
     source_logging: HashMap<String, bool>,
+    retry_logging: bool,
     retryagent: Box<dyn MailRetryAgent>,
     mappings: HashMap<String, Vec<String>>,
     filters: HashMap<String, Box<dyn MailFilter>>,
@@ -509,6 +510,7 @@ impl MailHub {
             destination_agents,
             source_agents,
             source_logging,
+            retry_logging: config.retryagent.logging,
             retryagent,
             mappings: config.mappings.clone(),
             filters: config
@@ -685,7 +687,9 @@ impl MailHub {
                 let _ = persisted.send(result);
             }
             HubMessage::SendingMailFailed { dstname, mail } => {
-                info!(target: "MailHub", "Queueing failed mail for retransmission");
+                if self.retry_logging {
+                    info!(target: "MailHub", "Queueing failed mail for retransmission");
+                }
                 if let Some(id) = mail.queue_id {
                     self.hubchannel
                         .update_queued_mail(id, QueuedMailOutcome::Retry);
@@ -706,7 +710,9 @@ impl MailHub {
                 }
             }
             HubMessage::RetryMail { dstname, mail } => {
-                info!(target: "MailHub", "Distributing Mail [retry] => {}", dstname);
+                if self.retry_logging {
+                    info!(target: "MailHub", "Distributing Mail [retry] => {}", dstname);
+                }
                 if self
                     .hubchannel
                     .queue_mail_for_sending(&dstname, mail.clone())

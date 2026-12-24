@@ -196,6 +196,7 @@ An existing unencrypted database is encrypted automatically on the first start w
 #### Configuration parameters
 - `delay`: Amount of seconds to wait before retrying a failed delivery.
 - `path`: Path to the SQLite database file. The database and its retry-mail table are created automatically.
+- \[`logging`\]: Set to `false` to disable the per-mail retry log entries (queueing for retransmission, due for delivery, retry distribution). Lifecycle and error logs are unaffected. Defaults to `true`.
 
 ```json
 {
