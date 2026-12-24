@@ -604,7 +604,9 @@ impl MailHub {
                     ),
                 };
             if targets.is_empty() {
-                info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
+                if self.logging_enabled(srcname) {
+                    info!(target: "MailHub", "Mail from source {} dropped: {}", srcname, reason);
+                }
                 return Ok(Filtered::Dropped);
             }
             let mut dstlist = targets;
@@ -615,13 +617,19 @@ impl MailHub {
                     }
                 }
             }
-            info!(target: "MailHub", "Mail from source {} redirected to {:?}: {}", srcname, dstlist, reason);
+            if self.logging_enabled(srcname) {
+                info!(target: "MailHub", "Mail from source {} redirected to {:?}: {}", srcname, dstlist, reason);
+            }
             return Ok(Filtered::Redirect(
                 Mail::from_rfc822(srcname.to_owned(), data),
                 dstlist,
             ));
         }
         Ok(Filtered::Deliver(mail))
+    }
+
+    fn logging_enabled(&self, srcname: &str) -> bool {
+        self.source_logging.get(srcname).copied().unwrap_or(true)
     }
 
     /// Queues the mail for the destinations that did not get a mail with the same Message-ID yet.
@@ -636,7 +644,7 @@ impl MailHub {
             .lock()
             .unwrap()
             .claim(&mail.data, dstlist.clone());
-        if claimed.len() < dstlist.len() {
+        if claimed.len() < dstlist.len() && self.logging_enabled(srcname) {
             info!(target: "MailHub", "Mail from source {} already delivered to {} destination(s) (same Message-ID)", srcname, dstlist.len() - claimed.len());
         }
         if claimed.is_empty() {
