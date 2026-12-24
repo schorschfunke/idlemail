@@ -61,7 +61,9 @@
 			"port": 11333,
 			"drop_actions": [ "reject" ],
 			"drop_to": [ "execdst" ],
-  "drop_also": true
+			"drop_also_deliver": true,
+			"greylist_to": [ "execdst" ],
+			"greylist_also_deliver": true,
 		}
 	},
 	"filter_mappings": {
@@ -69,8 +71,8 @@
 	},
 	"retryagent": {
 		"delay": 60,
-		"path": "/tmp/imapfetch_retryagent.sqlite",
-  "logging": true
+		"logging": true,
+		"path": "/tmp/imapfetch_retryagent.sqlite"
 
 	}
 }
