@@ -19,6 +19,8 @@ use std::{collections::VecDeque, future::Future, sync::Arc, time::Duration, vec}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Limit for a single IMAP operation (scan, fetch, acknowledge, ...)
 const OP_TIMEOUT: Duration = Duration::from_secs(120);
+/// Messages larger than this (in bytes) are rejected without downloading them
+pub const MAX_MESSAGE_SIZE: u32 = 100 * 1024;
 
 /// Exponential backoff for reconnect attempts
 pub struct Backoff {
@@ -43,6 +45,22 @@ impl Backoff {
         self.current = Self::INITIAL;
     }
 }
+
+#[derive(Debug)]
+struct MessageTooLarge {
+    message_id: String,
+    size: u32,
+}
+impl std::fmt::Display for MessageTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Rejected message {}: size {} bytes exceeds limit of {} bytes",
+            self.message_id, self.size, MAX_MESSAGE_SIZE
+        )
+    }
+}
+impl std::error::Error for MessageTooLarge {}
 
 pub type ImapClient = async_imap::Client<TlsStream<TcpStream>>;
 pub type MailboxName = async_imap::types::Name;
@@ -203,6 +221,23 @@ impl ImapConnection {
         self.guarded("fetch message", async {
             let mut session_borrow = self.session().await?;
             let session_borrow = session_borrow.get();
+            let size = {
+                let mut size_stream = session_borrow.fetch(&message_id, "RFC822.SIZE").await?;
+                let mut size = None;
+                while let Some(item) = size_stream.next().await {
+                    size = size.or(item?.size);
+                }
+                size
+            };
+            if let Some(size) = size
+                && size > MAX_MESSAGE_SIZE
+            {
+                return Err(MessageTooLarge {
+                    message_id: message_id.clone(),
+                    size,
+                }
+                .into());
+            }
             let mut message_stream = session_borrow.fetch(&message_id, "BODY.PEEK[]").await?;
             if let Some(message) = message_stream.next().await {
                 Ok(message?)
@@ -343,7 +378,16 @@ impl Iterator for UnseenMailIterator<'_> {
                     .body()
                     .map(|body| (message_id, body.to_vec()))
                     .ok_or_else(|| anyhow!("Failed to fetch message: {}", message_id)),
-                Err(err) => Err(err),
+                Err(err) => {
+                    log::warn!("{:#}", err);
+                    if err.is::<MessageTooLarge>()
+                        && let Err(e) =
+                            task::block_on(self.con.acknowledge_mails(&[message_id], false))
+                    {
+                        log::warn!("Failed to mark rejected message as seen: {:#}", e);
+                    }
+                    Err(err)
+                }
             }
         })
     }
