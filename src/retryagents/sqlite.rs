@@ -271,12 +271,14 @@ impl MailRetryAgent for SQLiteRetryAgent {
                             .and_then(|duration| i64::try_from(duration.as_secs()).ok());
                         match due_time {
                             Some(due_time) => {
-                                info!(
-                                    target: &log_target,
-                                    "Queueing mail {} for retransmission in {}s",
-                                    mail.hash,
-                                    config.delay
-                                );
+                                if config.logging {
+                                    info!(
+                                        target: &log_target,
+                                        "Queueing mail {} for retransmission in {}s",
+                                        mail.hash,
+                                        config.delay
+                                    );
+                                }
                                 if let Err(e) = store_mail(&connection, due_time, &dstname, &mail) {
                                     error!(
                                         target: &log_target,
@@ -354,11 +356,13 @@ impl MailRetryAgent for SQLiteRetryAgent {
                         let mut mail =
                             Mail::from_rfc822(retry_mail.mail_from_src, retry_mail.mail_data);
                         mail.queue_id = Some(retry_mail.id);
-                        info!(
-                            target: &log_target,
-                            "Mail {} due for delivery. Queueing.",
-                            mail.hash
-                        );
+                        if config.logging {
+                            info!(
+                                target: &log_target,
+                                "Mail {} due for delivery. Queueing.",
+                                mail.hash
+                            );
+                        }
                         channel.notify_retry_mail(retry_mail.dstname, mail);
                     }
                 }

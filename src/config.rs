@@ -440,6 +440,8 @@ pub enum FilterConfig {
 pub struct SQLiteRetryAgentConfig {
     pub delay: u64,
     pub path: String,
+    #[serde(default = "default_logging")]
+    pub logging: bool,
 }
 
 #[cfg(test)]
@@ -510,6 +512,14 @@ mod tests {
             serde_json::from_str(r#"{"delay":60,"path":"retries.sqlite"}"#).unwrap();
         assert_eq!(config.delay, 60);
         assert_eq!(config.path, "retries.sqlite");
+        assert!(config.logging);
+    }
+
+    #[test]
+    fn sqlite_retry_agent_logging_can_be_disabled() {
+        let config: SQLiteRetryAgentConfig =
+            serde_json::from_str(r#"{"delay":60,"path":"r.sqlite","logging":false}"#).unwrap();
+        assert!(!config.logging);
     }
 
     #[test]
