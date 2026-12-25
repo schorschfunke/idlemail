@@ -2,7 +2,7 @@ use crate::{
     config::SQLiteRetryAgentConfig,
     hub::{Mail, MailAgent, RetryAgentMessage, message_id},
 };
-use log::{error, info};
+use log::{error, info, warn};
 use rusqlite::{Connection, params};
 use std::{
     path::Path,
@@ -88,6 +88,85 @@ fn backup_database(
         ));
     }
     std::fs::rename(&temp_path, backup_path).map_err(io_err)
+}
+
+fn is_corruption(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if matches!(
+                failure.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+            )
+    )
+}
+
+/// Opens, initializes and integrity-checks a database.
+fn open_checked(path: &str, key: Option<&str>) -> rusqlite::Result<Connection> {
+    let connection = open_database(path, key)?;
+    initialize_database(&connection)?;
+    let result: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if result != "ok" {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            Some(format!("quick_check failed: {}", result)),
+        ));
+    }
+    Ok(connection)
+}
+
+/// Opens the retry database. If it is corrupt and a valid backup exists, the corrupt files are
+/// set aside as `<path>.corrupt-<timestamp>*` and the backup is restored.
+fn open_with_recovery(
+    config: &SQLiteRetryAgentConfig,
+    key: Option<&str>,
+    log_target: &str,
+) -> Result<Connection, String> {
+    let error = match open_checked(&config.path, key) {
+        Ok(connection) => return Ok(connection),
+        Err(e) if is_corruption(&e) => e,
+        Err(e) => return Err(e.to_string()),
+    };
+    let Some(backup_path) = config
+        .backup_path
+        .as_deref()
+        .filter(|path| Path::new(path).exists())
+    else {
+        return Err(error.to_string());
+    };
+    error!(
+        target: log_target,
+        "Retry database {} is corrupt ({}); trying backup {}", config.path, error, backup_path
+    );
+    // Validate the backup in place first, so an unusable backup never replaces anything
+    open_checked(backup_path, key).map_err(|e| {
+        format!(
+            "{}; backup {} is not usable either: {}",
+            error, backup_path, e
+        )
+    })?;
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for suffix in ["", "-wal", "-shm"] {
+        let from = format!("{}{}", config.path, suffix);
+        if Path::new(&from).exists() {
+            let to = format!("{}.corrupt-{}{}", config.path, timestamp, suffix);
+            std::fs::rename(&from, &to)
+                .map_err(|e| format!("Failed to set aside corrupt file {}: {}", from, e))?;
+        }
+    }
+    std::fs::copy(backup_path, &config.path)
+        .map_err(|e| format!("Failed to restore backup {}: {}", backup_path, e))?;
+    let connection = open_checked(&config.path, key).map_err(|e| e.to_string())?;
+    warn!(
+        target: log_target,
+        "Restored retry database {} from backup {}; mails received since that backup are lost, the corrupt files were kept as {}.corrupt-{}*",
+        config.path, backup_path, config.path, timestamp
+    );
+    Ok(connection)
 }
 
 fn run_backup(
@@ -332,9 +411,10 @@ impl MailRetryAgent for SQLiteRetryAgent {
                 Some(dir) if !dir.as_os_str().is_empty() => std::fs::create_dir_all(dir),
                 _ => Ok(()),
             };
-            let mut connection = match dir_result.map_err(|e| e.to_string()).and_then(|_| {
-                open_database(&config.path, db_key.as_deref()).map_err(|e| e.to_string())
-            }) {
+            let mut connection = match dir_result
+                .map_err(|e| e.to_string())
+                .and_then(|_| open_with_recovery(&config, db_key.as_deref(), &log_target))
+            {
                 Ok(connection) => connection,
                 Err(e) => {
                     let reason = format!("Failed to open retry database {}: {}", config.path, e);
@@ -346,15 +426,6 @@ impl MailRetryAgent for SQLiteRetryAgent {
                     return;
                 }
             };
-            if let Err(e) = initialize_database(&connection) {
-                let reason = format!("Failed to initialize retry database {}: {}", config.path, e);
-                error!(
-                    target: &log_target,
-                    "{}", reason
-                );
-                reject_queue_messages(&channel, &reason);
-                return;
-            }
 
             let backup_interval = Duration::from_secs(config.backup_interval.max(1));
             let mut last_backup = Instant::now();
@@ -505,10 +576,55 @@ impl MailRetryAgent for SQLiteRetryAgent {
 mod tests {
     use super::{
         backup_database, due_mails, initialize_database, mark_delivered, open_database,
-        queue_incoming_mail, store_mail,
+        open_with_recovery, queue_incoming_mail, store_mail,
     };
-    use crate::hub::Mail;
+    use crate::{config::SQLiteRetryAgentConfig, hub::Mail};
     use rusqlite::Connection;
+
+    fn test_config(directory: &std::path::Path, backup: &str) -> SQLiteRetryAgentConfig {
+        SQLiteRetryAgentConfig {
+            delay: 1,
+            path: directory.join("live.sqlite").to_str().unwrap().into(),
+            logging: false,
+            backup_path: Some(directory.join(backup).to_str().unwrap().into()),
+            backup_interval: 3600,
+        }
+    }
+
+    #[test]
+    fn corrupt_database_is_restored_from_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = test_config(directory.path(), "backup.sqlite");
+        let backup = config.backup_path.clone().unwrap();
+        {
+            let mut connection = open_with_recovery(&config, None, "test").unwrap();
+            let mail = Mail::from_rfc822("source".into(), b"message body".to_vec());
+            queue_incoming_mail(&mut connection, &["d".into()], &mail, 100).unwrap();
+            backup_database(&connection, &backup, None).unwrap();
+        }
+        std::fs::write(&config.path, vec![0x42u8; 8192]).unwrap();
+        let _ = std::fs::remove_file(format!("{}-wal", config.path));
+        let _ = std::fs::remove_file(format!("{}-shm", config.path));
+
+        let mut restored = open_with_recovery(&config, None, "test").unwrap();
+        assert_eq!(due_mails(&mut restored, 100).unwrap().len(), 1);
+        assert!(std::fs::read_dir(directory.path()).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".corrupt-")
+        }));
+    }
+
+    #[test]
+    fn corrupt_database_without_usable_backup_is_left_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = test_config(directory.path(), "missing.sqlite");
+        std::fs::write(&config.path, vec![0x42u8; 8192]).unwrap();
+
+        assert!(open_with_recovery(&config, None, "test").is_err());
+        assert_eq!(std::fs::read(&config.path).unwrap(), vec![0x42u8; 8192]);
+    }
 
     #[test]
     fn queued_mail_survives_database_reopen() {
