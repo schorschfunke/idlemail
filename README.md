@@ -198,7 +198,7 @@ An existing unencrypted database is encrypted automatically on the first start w
 - `delay`: Amount of seconds to wait before retrying a failed delivery.
 - `path`: Path to the SQLite database file. The database and its retry-mail table are created automatically.
 - \[`logging`\]: Set to `false` to disable the per-mail retry log entries (queueing for retransmission, due for delivery, retry distribution). Lifecycle and error logs are unaffected. Defaults to `true`.
-- \[`backup_path`\]: If set, a verified, consistent copy of the database is written there periodically (atomically replacing the previous one). The backup has the same encryption as the database. Disabled by default; place it on a different disk/host than `path`. To restore, stop Imapfetch and copy the backup over `path`.
+- \[`backup_path`\]: If set, a verified, consistent copy of the database is written there periodically (atomically replacing the previous one), and once more on orderly shutdown. The backup has the same encryption as the database. Disabled by default; place it on a different disk/host than `path`. To restore, stop Imapfetch and copy the backup over `path`.
 - \[`backup_interval`\]: Seconds between backups. Defaults to `3600`.
 
 ```json

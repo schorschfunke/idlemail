@@ -90,6 +90,24 @@ fn backup_database(
     std::fs::rename(&temp_path, backup_path).map_err(io_err)
 }
 
+fn run_backup(
+    connection: &Connection,
+    config: &SQLiteRetryAgentConfig,
+    key: Option<&str>,
+    log_target: &str,
+) {
+    let Some(backup_path) = &config.backup_path else {
+        return;
+    };
+    match backup_database(connection, backup_path, key) {
+        Ok(()) => info!(target: log_target, "Database backed up to {}", backup_path),
+        Err(e) => error!(
+            target: log_target,
+            "Failed to back up database to {}: {}", backup_path, e
+        ),
+    }
+}
+
 fn open_database(path: &str, key: Option<&str>) -> rusqlite::Result<Connection> {
     let Some(key) = key else {
         return Connection::open(path);
@@ -342,19 +360,9 @@ impl MailRetryAgent for SQLiteRetryAgent {
             let mut last_backup = Instant::now();
             let mut suspended = false;
             loop {
-                if let Some(backup_path) = &config.backup_path
-                    && last_backup.elapsed() >= backup_interval
-                {
+                if config.backup_path.is_some() && last_backup.elapsed() >= backup_interval {
                     last_backup = Instant::now();
-                    match backup_database(&connection, backup_path, db_key.as_deref()) {
-                        Ok(()) => {
-                            info!(target: &log_target, "Database backed up to {}", backup_path)
-                        }
-                        Err(e) => error!(
-                            target: &log_target,
-                            "Failed to back up database to {}: {}", backup_path, e
-                        ),
-                    }
+                    run_backup(&connection, &config, db_key.as_deref(), &log_target);
                 }
                 match channel.next_timeout(Duration::from_secs(1)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -486,6 +494,8 @@ impl MailRetryAgent for SQLiteRetryAgent {
                     }
                 }
             }
+            // Final backup on orderly shutdown: all in-flight deliveries have been recorded by now
+            run_backup(&connection, &config, db_key.as_deref(), &log_target);
             info!(target: &log_target, "Stopping");
         }));
     }
