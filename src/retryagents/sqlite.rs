@@ -169,6 +169,52 @@ fn open_with_recovery(
     Ok(connection)
 }
 
+/// Writes a backup from a fresh connection, but only if the live database passes `quick_check`,
+/// so a damaged database never replaces the last good backup.
+fn emergency_backup(config: &SQLiteRetryAgentConfig, key: Option<&str>) -> Result<(), String> {
+    let backup_path = config
+        .backup_path
+        .as_deref()
+        .ok_or("backups are disabled")?;
+    let connection = match key {
+        Some(key) => open_encrypted(&config.path, key),
+        None => Connection::open(&config.path),
+    }
+    .map_err(|e| e.to_string())?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    let result: String = connection
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if result != "ok" {
+        return Err(format!("database failed quick_check: {}", result));
+    }
+    backup_database(&connection, backup_path, key).map_err(|e| e.to_string())
+}
+
+/// On a panic anywhere in the process, tries to write one last backup (if backups are enabled
+/// and the database is intact) before the default panic handling continues.
+pub fn install_panic_backup(config: &SQLiteRetryAgentConfig, db_key: Option<String>) {
+    if config.backup_path.is_none() {
+        return;
+    }
+    let config = config.clone();
+    let previous = std::panic::take_hook();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        // Only once, and never recursively if the backup itself panics
+        if done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        match emergency_backup(&config, db_key.as_deref()) {
+            Ok(()) => info!("Wrote emergency database backup after panic"),
+            Err(e) => error!("Emergency database backup after panic failed: {}", e),
+        }
+    }));
+}
+
 fn run_backup(
     connection: &Connection,
     config: &SQLiteRetryAgentConfig,
@@ -614,6 +660,30 @@ mod tests {
                 .to_string_lossy()
                 .contains(".corrupt-")
         }));
+    }
+
+    #[test]
+    fn emergency_backup_requires_an_intact_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = test_config(directory.path(), "backup.sqlite");
+        let backup = config.backup_path.clone().unwrap();
+        {
+            let mut connection = open_with_recovery(&config, None, "test").unwrap();
+            let mail = Mail::from_rfc822("source".into(), b"message body".to_vec());
+            queue_incoming_mail(&mut connection, &["d".into()], &mail, 100).unwrap();
+        }
+
+        super::emergency_backup(&config, None).unwrap();
+        let mut restored = open_database(&backup, None).unwrap();
+        assert_eq!(due_mails(&mut restored, 100).unwrap().len(), 1);
+        drop(restored);
+
+        let good_backup = std::fs::read(&backup).unwrap();
+        std::fs::write(&config.path, vec![0x42u8; 8192]).unwrap();
+        let _ = std::fs::remove_file(format!("{}-wal", config.path));
+        let _ = std::fs::remove_file(format!("{}-shm", config.path));
+        assert!(super::emergency_backup(&config, None).is_err());
+        assert_eq!(std::fs::read(&backup).unwrap(), good_backup);
     }
 
     #[test]
