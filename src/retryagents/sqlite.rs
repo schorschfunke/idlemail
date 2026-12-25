@@ -52,10 +52,12 @@ fn encrypt_plaintext_database(path: &str, key: &str) -> rusqlite::Result<()> {
 
 /// Writes a consistent copy of the database (same encryption as the source) and
 /// atomically replaces `backup_path` once the copy has been verified.
+/// With `keep_previous`, the backup being replaced is first kept as `<backup_path>.prev`.
 fn backup_database(
     connection: &Connection,
     backup_path: &str,
     key: Option<&str>,
+    keep_previous: bool,
 ) -> rusqlite::Result<()> {
     let temp_path = format!("{}.tmp", backup_path);
     let io_err = |e: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
@@ -87,6 +89,9 @@ fn backup_database(
             format!("integrity check of backup failed: {}", result).into(),
         ));
     }
+    if keep_previous && Path::new(backup_path).exists() {
+        std::fs::rename(backup_path, format!("{}.prev", backup_path)).map_err(io_err)?;
+    }
     std::fs::rename(&temp_path, backup_path).map_err(io_err)
 }
 
@@ -95,11 +100,12 @@ fn run_backup(
     config: &SQLiteRetryAgentConfig,
     key: Option<&str>,
     log_target: &str,
+    keep_previous: bool,
 ) {
     let Some(backup_path) = &config.backup_path else {
         return;
     };
-    match backup_database(connection, backup_path, key) {
+    match backup_database(connection, backup_path, key, keep_previous) {
         Ok(()) => info!(target: log_target, "Database backed up to {}", backup_path),
         Err(e) => error!(
             target: log_target,
@@ -358,13 +364,15 @@ impl MailRetryAgent for SQLiteRetryAgent {
 
             let backup_interval = Duration::from_secs(config.backup_interval.max(1));
             // Initial backup, so a fresh installation or a restart is covered right away
-            run_backup(&connection, &config, db_key.as_deref(), &log_target);
+            // The previous run's backup is kept once as `.prev`, so a lost database cannot
+            // replace the last good backup with an empty one.
+            run_backup(&connection, &config, db_key.as_deref(), &log_target, true);
             let mut last_backup = Instant::now();
             let mut suspended = false;
             loop {
                 if config.backup_path.is_some() && last_backup.elapsed() >= backup_interval {
                     last_backup = Instant::now();
-                    run_backup(&connection, &config, db_key.as_deref(), &log_target);
+                    run_backup(&connection, &config, db_key.as_deref(), &log_target, false);
                 }
                 match channel.next_timeout(Duration::from_secs(1)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -497,7 +505,7 @@ impl MailRetryAgent for SQLiteRetryAgent {
                 }
             }
             // Final backup on orderly shutdown: all in-flight deliveries have been recorded by now
-            run_backup(&connection, &config, db_key.as_deref(), &log_target);
+            run_backup(&connection, &config, db_key.as_deref(), &log_target, false);
             info!(target: &log_target, "Stopping");
         }));
     }
@@ -639,7 +647,7 @@ mod tests {
             let mail = Mail::from_rfc822("source".into(), b"message body".to_vec());
             queue_incoming_mail(&mut connection, &["destination".into()], &mail, 100).unwrap();
 
-            backup_database(&connection, backup.to_str().unwrap(), key).unwrap();
+            backup_database(&connection, backup.to_str().unwrap(), key, false).unwrap();
 
             let mut restored = open_database(backup.to_str().unwrap(), key).unwrap();
             assert_eq!(due_mails(&mut restored, 100).unwrap().len(), 1);
@@ -651,6 +659,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn previous_backup_is_kept_only_when_requested() {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = Connection::open_in_memory().unwrap();
+        initialize_database(&connection).unwrap();
+        let backup = directory.path().join("backup.sqlite");
+        let backup = backup.to_str().unwrap();
+        let prev = format!("{}.prev", backup);
+
+        backup_database(&connection, backup, None, true).unwrap();
+        assert!(!std::path::Path::new(&prev).exists());
+        backup_database(&connection, backup, None, true).unwrap();
+        assert!(std::path::Path::new(&prev).exists());
+        std::fs::remove_file(&prev).unwrap();
+        backup_database(&connection, backup, None, false).unwrap();
+        assert!(!std::path::Path::new(&prev).exists());
     }
 
     #[test]
