@@ -54,7 +54,13 @@ impl MailSource for ImapPollSource {
         let config = self.config.clone();
 
         self.worker = Some(thread::spawn(move || {
-            let con = ImapConnection::new(config.server.clone(), config.port, config.auth.clone());
+            let con = ImapConnection::new(
+                config.server.clone(),
+                config.port,
+                config.auth.clone(),
+                config.max_message_size,
+                log_target.clone(),
+            );
             loop {
                 channel.heartbeat();
                 debug!(target: &log_target, "Polling for unread mails");

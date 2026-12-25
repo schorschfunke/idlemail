@@ -48,6 +48,7 @@ This source uses the IMAP protocoll, by regularly polling for new unread mails i
 
 #### Configuration parameters
 - **interval**: Interval in seconds with which to poll. (Bear in mind that the IMAP server might terminate and block connections, when polling is done too often). The larger this interval is chosen, the longer the delay between incoming incoming mails and their retrieval can be.
+- `max_message_size` (optional): Maximum size of a mail in bytes. Larger mails are rejected without being downloaded and stay unread on the server (they are checked again on the next poll / start). Default: `102400` (100 KiB).
 
 ##  ImapIDLE
 This source uses the IMAP protocoll's IDLE extension, and thus only works within one mailbox (folder) in the account. When it starts, all unread mails in the configured mailbox are downloaded. Then, the source enters the IDLE state - waiting for the IMAP server to notify Imapfetch about new mails. This, unforunately, only works within one mailbox, but allows the lowest possible delay between incoming mails and their retrieval.
@@ -57,6 +58,7 @@ This source uses the IMAP protocoll's IDLE extension, and thus only works within
 #### Configuration parameters
 - `path`: This is the path to the mailbox (folder) in the account, within which to wait/scan for incoming mails. Paths are `/` delimited. This limitation is due to the corresponding limitation of IMAP's IDLE extension.
 - `renewinterval`: The interval with which the IDLE connection is refreshed. If this is too long, Imapfetch could be classified as inactive, thus regularly kicked out of the connection. This interval is used to refresh the connection with the IMAP server. A typical value here (from the original RFC) is 29 minutes `=~1700`.
+- `max_message_size` (optional): Maximum size of a mail in bytes. Larger mails are rejected without being downloaded and stay unread on the server (they are checked again on the next poll / start). Default: `102400` (100 KiB).
 
 # Destinations
 Destinations are (as the name states), the destinations, to which the mails retrieved through the sources should be delivered.

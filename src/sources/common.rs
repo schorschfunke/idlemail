@@ -19,8 +19,6 @@ use std::{collections::VecDeque, future::Future, sync::Arc, time::Duration, vec}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Limit for a single IMAP operation (scan, fetch, acknowledge, ...)
 const OP_TIMEOUT: Duration = Duration::from_secs(120);
-/// Messages larger than this (in bytes) are rejected without downloading them
-pub const MAX_MESSAGE_SIZE: u32 = 100 * 1024;
 
 /// Exponential backoff for reconnect attempts
 pub struct Backoff {
@@ -50,13 +48,14 @@ impl Backoff {
 struct MessageTooLarge {
     message_id: String,
     size: u32,
+    limit: u32,
 }
 impl std::fmt::Display for MessageTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "Rejected message {}: size {} bytes exceeds limit of {} bytes",
-            self.message_id, self.size, MAX_MESSAGE_SIZE
+            self.message_id, self.size, self.limit
         )
     }
 }
@@ -99,14 +98,25 @@ pub struct ImapConnection {
     server: String,
     port: u16,
     auth: AuthMethod,
+    /// Messages larger than this (in bytes) are rejected without downloading them
+    max_message_size: u32,
+    log_target: String,
     session: Mutex<Option<ImapSession>>,
 }
 impl ImapConnection {
-    pub fn new(server: String, port: u16, auth: AuthMethod) -> Self {
+    pub fn new(
+        server: String,
+        port: u16,
+        auth: AuthMethod,
+        max_message_size: u32,
+        log_target: String,
+    ) -> Self {
         Self {
             server,
             port,
             auth,
+            max_message_size,
+            log_target,
             session: Mutex::new(None),
         }
     }
@@ -230,11 +240,12 @@ impl ImapConnection {
                 size
             };
             if let Some(size) = size
-                && size > MAX_MESSAGE_SIZE
+                && size > self.max_message_size
             {
                 return Err(MessageTooLarge {
                     message_id: message_id.clone(),
                     size,
+                    limit: self.max_message_size,
                 }
                 .into());
             }
@@ -379,13 +390,8 @@ impl Iterator for UnseenMailIterator<'_> {
                     .map(|body| (message_id, body.to_vec()))
                     .ok_or_else(|| anyhow!("Failed to fetch message: {}", message_id)),
                 Err(err) => {
-                    log::warn!("{:#}", err);
-                    if err.is::<MessageTooLarge>()
-                        && let Err(e) =
-                            task::block_on(self.con.acknowledge_mails(&[message_id], false))
-                    {
-                        log::warn!("Failed to mark rejected message as seen: {:#}", e);
-                    }
+                    log::warn!(target: &self.con.log_target, "{:#}", err);
+                    // Rejected messages stay unread, so they are retried after raising the limit
                     Err(err)
                 }
             }
