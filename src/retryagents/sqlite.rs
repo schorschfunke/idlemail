@@ -59,6 +59,11 @@ fn backup_database(
 ) -> rusqlite::Result<()> {
     let temp_path = format!("{}.tmp", backup_path);
     let io_err = |e: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+    if let Some(dir) = Path::new(backup_path).parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir).map_err(io_err)?;
+    }
     let _ = std::fs::remove_file(&temp_path);
     match key {
         Some(key) => {
@@ -635,6 +640,18 @@ mod tests {
             backup_path: Some(directory.join(backup).to_str().unwrap().into()),
             backup_interval: 3600,
         }
+    }
+
+    #[test]
+    fn backup_creates_missing_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = Connection::open_in_memory().unwrap();
+        initialize_database(&connection).unwrap();
+        let backup = directory.path().join("new/dir/backup.sqlite");
+
+        backup_database(&connection, backup.to_str().unwrap(), None).unwrap();
+
+        assert!(backup.exists());
     }
 
     #[test]
