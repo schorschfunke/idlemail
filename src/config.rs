@@ -442,6 +442,16 @@ pub struct SQLiteRetryAgentConfig {
     pub path: String,
     #[serde(default = "default_logging")]
     pub logging: bool,
+    /// Where to write periodic consistent copies of the database (disabled if unset)
+    #[serde(default)]
+    pub backup_path: Option<String>,
+    /// Seconds between backups
+    #[serde(default = "default_backup_interval")]
+    pub backup_interval: u64,
+}
+
+fn default_backup_interval() -> u64 {
+    3600
 }
 
 #[cfg(test)]

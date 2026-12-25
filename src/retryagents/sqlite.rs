@@ -8,7 +8,7 @@ use std::{
     path::Path,
     sync::mpsc,
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use super::MailRetryAgent;
@@ -47,6 +47,46 @@ fn encrypt_plaintext_database(path: &str, key: &str) -> rusqlite::Result<()> {
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
+/// Writes a consistent copy of the database (same encryption as the source) and
+/// atomically replaces `backup_path` once the copy has been verified.
+fn backup_database(
+    connection: &Connection,
+    backup_path: &str,
+    key: Option<&str>,
+) -> rusqlite::Result<()> {
+    let temp_path = format!("{}.tmp", backup_path);
+    let io_err = |e: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+    let _ = std::fs::remove_file(&temp_path);
+    match key {
+        Some(key) => {
+            connection.execute(
+                "ATTACH DATABASE ?1 AS backup KEY ?2",
+                params![temp_path, key],
+            )?;
+            let exported =
+                connection.query_row("SELECT sqlcipher_export('backup')", [], |_| Ok(()));
+            connection.execute("DETACH DATABASE backup", [])?;
+            exported?;
+        }
+        None => {
+            connection.execute("VACUUM INTO ?1", params![temp_path])?;
+        }
+    }
+    let copy = match key {
+        Some(key) => open_encrypted(&temp_path, key)?,
+        None => Connection::open(&temp_path)?,
+    };
+    let result: String = copy.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    drop(copy);
+    if result != "ok" {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            format!("integrity check of backup failed: {}", result).into(),
+        ));
+    }
+    std::fs::rename(&temp_path, backup_path).map_err(io_err)
+}
+
 fn open_database(path: &str, key: Option<&str>) -> rusqlite::Result<Connection> {
     let Some(key) = key else {
         return Connection::open(path);
@@ -66,6 +106,11 @@ fn open_database(path: &str, key: Option<&str>) -> rusqlite::Result<Connection> 
 }
 
 fn initialize_database(connection: &Connection) -> rusqlite::Result<()> {
+    // WAL survives crashes better; FULL fsyncs each commit so an acknowledged mail is never lost.
+    // journal_mode returns a row, so it must go through query_row. In-memory DBs report "memory".
+    connection.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    connection.busy_timeout(Duration::from_secs(5))?;
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS retry_mails (
             id INTEGER PRIMARY KEY,
@@ -238,8 +283,24 @@ impl MailRetryAgent for SQLiteRetryAgent {
                 return;
             }
 
+            let backup_interval = Duration::from_secs(config.backup_interval.max(1));
+            let mut last_backup = Instant::now();
             let mut suspended = false;
             loop {
+                if let Some(backup_path) = &config.backup_path
+                    && last_backup.elapsed() >= backup_interval
+                {
+                    last_backup = Instant::now();
+                    match backup_database(&connection, backup_path, db_key.as_deref()) {
+                        Ok(()) => {
+                            info!(target: &log_target, "Database backed up to {}", backup_path)
+                        }
+                        Err(e) => error!(
+                            target: &log_target,
+                            "Failed to back up database to {}: {}", backup_path, e
+                        ),
+                    }
+                }
                 match channel.next_timeout(Duration::from_secs(1)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -374,7 +435,10 @@ impl MailRetryAgent for SQLiteRetryAgent {
 
 #[cfg(test)]
 mod tests {
-    use super::{due_mails, initialize_database, open_database, queue_incoming_mail, store_mail};
+    use super::{
+        backup_database, due_mails, initialize_database, open_database, queue_incoming_mail,
+        store_mail,
+    };
     use crate::hub::Mail;
     use rusqlite::Connection;
 
@@ -461,6 +525,32 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn backup_contains_queued_mail_and_honors_encryption() {
+        let directory = tempfile::tempdir().unwrap();
+        for key in [None, Some("secret")] {
+            let path = directory.path().join("live.sqlite");
+            let backup = directory.path().join("backup.sqlite");
+            let _ = std::fs::remove_file(&path);
+            let mut connection = open_database(path.to_str().unwrap(), key).unwrap();
+            initialize_database(&connection).unwrap();
+            let mail = Mail::from_rfc822("source".into(), b"message body".to_vec());
+            queue_incoming_mail(&mut connection, &["destination".into()], &mail, 100).unwrap();
+
+            backup_database(&connection, backup.to_str().unwrap(), key).unwrap();
+
+            let mut restored = open_database(backup.to_str().unwrap(), key).unwrap();
+            assert_eq!(due_mails(&mut restored, 100).unwrap().len(), 1);
+            if key.is_some() {
+                assert!(
+                    Connection::open(&backup)
+                        .and_then(|c| super::probe(&c))
+                        .is_err()
+                );
+            }
+        }
     }
 
     #[test]
