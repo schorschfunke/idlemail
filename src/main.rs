@@ -67,6 +67,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    retryagents::sqlite::install_panic_backup(&config.retryagent, config.db_key.clone());
     let mut mailhub = hub::MailHub::from_config(&config);
 
     #[cfg(target_os = "linux")]
