@@ -249,6 +249,8 @@ pub struct ImapPollSourceConfig {
     #[serde(default = "default_logging")]
     pub logging: bool,
     pub auth: AuthMethod,
+    #[serde(default = "default_max_message_size")]
+    pub max_message_size: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -262,6 +264,12 @@ pub struct ImapIdleSourceConfig {
     #[serde(default = "default_logging")]
     pub logging: bool,
     pub auth: AuthMethod,
+    #[serde(default = "default_max_message_size")]
+    pub max_message_size: u32,
+}
+
+fn default_max_message_size() -> u32 {
+    100 * 1024
 }
 
 fn default_logging() -> bool {

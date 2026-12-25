@@ -70,8 +70,12 @@ impl MailSource for ImapIdleSource {
         let config = self.config.clone();
 
         self.worker = Some(thread::spawn(move || {
-            let mut con =
-                ImapConnection::new(config.server.clone(), config.port, config.auth.clone());
+            let mut con = ImapConnection::new(
+                config.server.clone(),
+                config.port,
+                config.auth.clone(),
+                config.max_message_size,
+            );
 
             let stop_future = channel.next().fuse();
             pin_mut!(stop_future);
