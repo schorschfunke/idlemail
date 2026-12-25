@@ -357,6 +357,8 @@ impl MailRetryAgent for SQLiteRetryAgent {
             }
 
             let backup_interval = Duration::from_secs(config.backup_interval.max(1));
+            // Initial backup, so a fresh installation or a restart is covered right away
+            run_backup(&connection, &config, db_key.as_deref(), &log_target);
             let mut last_backup = Instant::now();
             let mut suspended = false;
             loop {
