@@ -391,12 +391,7 @@ impl Iterator for UnseenMailIterator<'_> {
                     .ok_or_else(|| anyhow!("Failed to fetch message: {}", message_id)),
                 Err(err) => {
                     log::warn!(target: &self.con.log_target, "{:#}", err);
-                    if err.is::<MessageTooLarge>()
-                        && let Err(e) =
-                            task::block_on(self.con.acknowledge_mails(&[message_id], false))
-                    {
-                        log::warn!(target: &self.con.log_target, "Failed to mark rejected message as seen: {:#}", e);
-                    }
+                    // Rejected messages stay unread, so they are retried after raising the limit
                     Err(err)
                 }
             }
