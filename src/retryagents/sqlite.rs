@@ -1,6 +1,6 @@
 use crate::{
     config::SQLiteRetryAgentConfig,
-    hub::{Mail, MailAgent, RetryAgentMessage},
+    hub::{Mail, MailAgent, RetryAgentMessage, message_id},
 };
 use log::{error, info};
 use rusqlite::{Connection, params};
@@ -12,6 +12,9 @@ use std::{
 };
 
 use super::MailRetryAgent;
+
+/// Matches the in-memory window of the hub
+const DEDUP_TTL_SECS: i64 = 24 * 60 * 60;
 
 struct DueRetryMail {
     id: i64,
@@ -133,8 +136,25 @@ fn initialize_database(connection: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    let has_message_id: bool = connection
+        .prepare("PRAGMA table_info(retry_mails)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|column| column == "message_id");
+    if !has_message_id {
+        connection.execute("ALTER TABLE retry_mails ADD COLUMN message_id TEXT", [])?;
+    }
     connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS retry_mails_due_time
+        "CREATE TABLE IF NOT EXISTS delivered_mails (
+            message_id TEXT NOT NULL,
+            dstname TEXT NOT NULL,
+            delivered_at INTEGER NOT NULL,
+            PRIMARY KEY (message_id, dstname)
+        );
+        CREATE INDEX IF NOT EXISTS retry_mails_message_id
+            ON retry_mails (message_id, dstname);
+        CREATE INDEX IF NOT EXISTS retry_mails_due_time
             ON retry_mails (status, due_time, id);",
     )?;
     connection.execute(
@@ -151,9 +171,15 @@ fn store_mail(
     mail: &Mail,
 ) -> rusqlite::Result<()> {
     connection.execute(
-        "INSERT INTO retry_mails (due_time, dstname, mail_from_src, mail_data)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![due_time, dstname, mail.from_src, mail.data],
+        "INSERT INTO retry_mails (due_time, dstname, mail_from_src, mail_data, message_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            due_time,
+            dstname,
+            mail.from_src,
+            mail.data,
+            message_id(&mail.data)
+        ],
     )?;
     Ok(())
 }
@@ -165,13 +191,42 @@ fn queue_incoming_mail(
     now: i64,
 ) -> rusqlite::Result<()> {
     let transaction = connection.transaction()?;
+    let id = message_id(&mail.data);
     for dstname in dstnames {
+        // Already queued, or delivered before a restart: skip instead of delivering twice
+        if let Some(id) = &id {
+            let known: bool = transaction.query_row(
+                "SELECT EXISTS (SELECT 1 FROM delivered_mails WHERE message_id = ?1 AND dstname = ?2)
+                     OR EXISTS (SELECT 1 FROM retry_mails WHERE message_id = ?1 AND dstname = ?2)",
+                params![id, dstname],
+                |row| row.get(0),
+            )?;
+            if known {
+                continue;
+            }
+        }
         transaction.execute(
-            "INSERT INTO retry_mails (due_time, dstname, mail_from_src, mail_data, status)
-             VALUES (?1, ?2, ?3, ?4, 'pending')",
-            params![now, dstname, mail.from_src, mail.data],
+            "INSERT INTO retry_mails (due_time, dstname, mail_from_src, mail_data, status, message_id)
+             VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+            params![now, dstname, mail.from_src, mail.data, id],
         )?;
     }
+    transaction.commit()
+}
+
+/// Removes a delivered mail from the queue and remembers its Message-ID for `DEDUP_TTL_SECS`.
+fn mark_delivered(connection: &mut Connection, id: i64, now: i64) -> rusqlite::Result<()> {
+    let transaction = connection.transaction()?;
+    transaction.execute(
+        "INSERT OR REPLACE INTO delivered_mails (message_id, dstname, delivered_at)
+         SELECT message_id, dstname, ?2 FROM retry_mails WHERE id = ?1 AND message_id IS NOT NULL",
+        params![id, now],
+    )?;
+    transaction.execute("DELETE FROM retry_mails WHERE id = ?1", [id])?;
+    transaction.execute(
+        "DELETE FROM delivered_mails WHERE delivered_at < ?1",
+        [now - DEDUP_TTL_SECS],
+    )?;
     transaction.commit()
 }
 
@@ -354,9 +409,12 @@ impl MailRetryAgent for SQLiteRetryAgent {
                         }
                     }
                     Ok(RetryAgentMessage::MailDelivered { id }) => {
-                        if let Err(e) =
-                            connection.execute("DELETE FROM retry_mails WHERE id = ?1", [id])
-                        {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .ok()
+                            .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+                            .unwrap_or(0);
+                        if let Err(e) = mark_delivered(&mut connection, id, now) {
                             error!(target: &log_target, "Failed to remove delivered mail {}: {}", id, e);
                         }
                     }
@@ -436,8 +494,8 @@ impl MailRetryAgent for SQLiteRetryAgent {
 #[cfg(test)]
 mod tests {
     use super::{
-        backup_database, due_mails, initialize_database, open_database, queue_incoming_mail,
-        store_mail,
+        backup_database, due_mails, initialize_database, mark_delivered, open_database,
+        queue_incoming_mail, store_mail,
     };
     use crate::hub::Mail;
     use rusqlite::Connection;
@@ -525,6 +583,36 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn duplicate_message_id_is_not_queued_again_even_after_delivery() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        initialize_database(&connection).unwrap();
+        let mail = Mail::from_rfc822("source".into(), b"Message-ID: <a@b>\r\n\r\nbody".to_vec());
+        let dst = ["d".to_string()];
+
+        queue_incoming_mail(&mut connection, &dst, &mail, 100).unwrap();
+        queue_incoming_mail(&mut connection, &dst, &mail, 100).unwrap();
+        let queued = due_mails(&mut connection, 100).unwrap();
+        assert_eq!(queued.len(), 1);
+
+        mark_delivered(&mut connection, queued[0].id, 100).unwrap();
+        queue_incoming_mail(&mut connection, &dst, &mail, 101).unwrap();
+        assert!(due_mails(&mut connection, 101).unwrap().is_empty());
+
+        // Forgotten after the TTL, e.g. when another mail is delivered later
+        let other = Mail::from_rfc822("source".into(), b"Message-ID: <c@d>\r\n\r\nx".to_vec());
+        queue_incoming_mail(&mut connection, &dst, &other, 100).unwrap();
+        let queued = due_mails(&mut connection, 100).unwrap();
+        mark_delivered(
+            &mut connection,
+            queued[0].id,
+            100 + super::DEDUP_TTL_SECS + 1,
+        )
+        .unwrap();
+        queue_incoming_mail(&mut connection, &dst, &mail, 200).unwrap();
+        assert_eq!(due_mails(&mut connection, 200).unwrap().len(), 1);
     }
 
     #[test]

@@ -88,7 +88,7 @@ const HUB_PERSIST_TIMEOUT: Duration = Duration::from_secs(120);
 const DEDUP_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Extracts the Message-ID header value (unfolded) from the header section of a mail.
-fn message_id(data: &[u8]) -> Option<String> {
+pub(crate) fn message_id(data: &[u8]) -> Option<String> {
     let mut found: Option<String> = None;
     for line in data.split(|&b| b == b'\n') {
         let line = String::from_utf8_lossy(line);

@@ -187,6 +187,7 @@ acknowledged on the IMAP server. The queued mail is retained across restarts and
 after successful delivery. Failed temporary deliveries are retried after the configured delay.
 Permanent delivery failures remain in the database with a failed status and are not retried
 automatically.
+Mails with the same `Message-ID` are delivered only once per destination for 24 hours; this is also remembered across restarts (delivered IDs are kept in the database).
 This provides at-least-once delivery: if a destination accepts a mail but the process crashes
 before recording that success, the mail may be delivered again.
 If `db_key` is set in the secrets file, the database is encrypted with SQLCipher (AES-256). Without it, the
