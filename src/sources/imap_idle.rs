@@ -75,6 +75,7 @@ impl MailSource for ImapIdleSource {
                 config.port,
                 config.auth.clone(),
                 config.max_message_size,
+                log_target.clone(),
             );
 
             let stop_future = channel.next().fuse();

@@ -59,6 +59,7 @@ impl MailSource for ImapPollSource {
                 config.port,
                 config.auth.clone(),
                 config.max_message_size,
+                log_target.clone(),
             );
             loop {
                 channel.heartbeat();

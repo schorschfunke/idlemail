@@ -100,15 +100,23 @@ pub struct ImapConnection {
     auth: AuthMethod,
     /// Messages larger than this (in bytes) are rejected without downloading them
     max_message_size: u32,
+    log_target: String,
     session: Mutex<Option<ImapSession>>,
 }
 impl ImapConnection {
-    pub fn new(server: String, port: u16, auth: AuthMethod, max_message_size: u32) -> Self {
+    pub fn new(
+        server: String,
+        port: u16,
+        auth: AuthMethod,
+        max_message_size: u32,
+        log_target: String,
+    ) -> Self {
         Self {
             server,
             port,
             auth,
             max_message_size,
+            log_target,
             session: Mutex::new(None),
         }
     }
@@ -382,12 +390,12 @@ impl Iterator for UnseenMailIterator<'_> {
                     .map(|body| (message_id, body.to_vec()))
                     .ok_or_else(|| anyhow!("Failed to fetch message: {}", message_id)),
                 Err(err) => {
-                    log::warn!("{:#}", err);
+                    log::warn!(target: &self.con.log_target, "{:#}", err);
                     if err.is::<MessageTooLarge>()
                         && let Err(e) =
                             task::block_on(self.con.acknowledge_mails(&[message_id], false))
                     {
-                        log::warn!("Failed to mark rejected message as seen: {:#}", e);
+                        log::warn!(target: &self.con.log_target, "Failed to mark rejected message as seen: {:#}", e);
                     }
                     Err(err)
                 }
